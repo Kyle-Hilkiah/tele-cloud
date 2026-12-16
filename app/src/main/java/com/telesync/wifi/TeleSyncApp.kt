@@ -57,6 +57,7 @@ class TeleSyncApp : Application() {
         wifiMonitor.startMonitoring()
 
         appScope.launch {
+            telegramClientManager.cleanupOrphanedStagingFiles()
             val settings = settingsRepository.getSettings()
             if (settings.hasTelegramApiCredentials) {
                 telegramClientManager.ensureStarted()

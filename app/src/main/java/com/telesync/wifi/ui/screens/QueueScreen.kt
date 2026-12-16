@@ -117,6 +117,7 @@ fun QueueScreen(
 
     val settings by viewModel.settings.collectAsState()
     val accountProfile by viewModel.accountProfile.collectAsState()
+    val syncState by viewModel.syncState.collectAsState()
     val counts by viewModel.counts.collectAsState()
     val pendingItems by viewModel.pendingItems.collectAsState()
     val completedItems by viewModel.completedItems.collectAsState()
@@ -488,8 +489,14 @@ fun QueueScreen(
                                     )
                                     HairlineGroupSurface(cornerRadius = TeleSyncRadius.LG) {
                                         itemsInGroup.forEachIndexed { idx, item ->
+                                            val liveBytes = if (item.status == UploadStatus.UPLOADING) {
+                                                syncState.activeItemUploadedBytes[item.id] ?: item.uploadedBytes
+                                            } else {
+                                                item.uploadedBytes
+                                            }
                                             QueueMediaRow(
                                                 item = item,
+                                                liveUploadedBytes = liveBytes,
                                                 isMultiSelect = isMultiSelect,
                                                 isSelected = item.id in selectedIds,
                                                 isOversized = item.sizeBytes > maxUploadLimit,
@@ -769,7 +776,7 @@ fun QueueScreen(
                         icon = Icons.Rounded.Refresh,
                         tint = c.brandPrimary,
                         title = "Retry all failed (${counts.failed})",
-                        subtitle = "Requeue failed files and start sync on school Wi-Fi",
+                        subtitle = "Requeue failed files and start sync on trusted Wi-Fi",
                         enabled = counts.failed > 0,
                         onClick = {
                             showBulkMenuSheet = false
@@ -848,6 +855,7 @@ private fun ViewModeIconButton(
 @Composable
 private fun QueueMediaRow(
     item: UploadItemEntity,
+    liveUploadedBytes: Long,
     isMultiSelect: Boolean,
     isSelected: Boolean,
     isOversized: Boolean,
@@ -858,7 +866,7 @@ private fun QueueMediaRow(
     val ty = TeleSyncThemeTokens.typography
     val isUploading = item.status == UploadStatus.UPLOADING
     val progressFrac = if (isUploading && item.sizeBytes > 0L) {
-        (item.uploadedBytes.toFloat() / item.sizeBytes.toFloat()).coerceIn(0f, 1f)
+        (liveUploadedBytes.toFloat() / item.sizeBytes.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val pct = (progressFrac * 100f).toInt()
 

@@ -24,6 +24,7 @@ data class SyncLiveState(
     val currentUploadedBytes: Long = 0L,
     val currentTotalBytes: Long = 0L,
     val currentSpeedBytesPerSec: Long = 0L,
+    val activeItemUploadedBytes: Map<Long, Long> = emptyMap(),
     val sessionUploadedCount: Int = 0,
     val sessionTotalCount: Int = 0,
     val rateLimitSecondsRemaining: Int = 0,

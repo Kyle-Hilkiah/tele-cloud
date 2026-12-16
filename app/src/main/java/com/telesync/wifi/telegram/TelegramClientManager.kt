@@ -6,6 +6,8 @@ import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import androidx.documentfile.provider.DocumentFile
+import com.telesync.wifi.BuildConfig
 import com.telesync.wifi.data.prefs.AppSettingsRepository
 import dev.g000sha256.tdl.TdlClient
 import dev.g000sha256.tdl.TdlResult
@@ -57,6 +59,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
@@ -100,8 +103,21 @@ sealed interface FileUploadResult {
     data class NetworkStalled(val reason: String) : FileUploadResult
     /** Channel/auth/permission problem — caller must stop the entire sync batch immediately. */
     data class FatalError(val reason: String) : FileUploadResult
+    /** Local file no longer exists on disk — skip quietly without counting as a batch failure. */
+    data class FileMissing(val reason: String) : FileUploadResult
     /** Single-file problem — caller may mark just this file failed. */
     data class FileFailure(val reason: String) : FileUploadResult
+}
+
+data class StagedUploadFile(
+    val localPath: String,
+    val tempFile: File?
+)
+
+sealed interface StageResult {
+    data class Ready(val staged: StagedUploadFile) : StageResult
+    data class Missing(val reason: String) : StageResult
+    data class Failed(val reason: String) : StageResult
 }
 
 /**
@@ -273,7 +289,7 @@ class TelegramClientManager(
             systemLanguageCode = Locale.getDefault().language.ifBlank { "en" },
             deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
             systemVersion = "Android ${Build.VERSION.RELEASE}",
-            applicationVersion = "1.1.0"
+            applicationVersion = BuildConfig.VERSION_NAME
         )
         if (res is TdlResult.Failure) {
             _authError.value = "Failed to initialize TDLib: ${res.message}"
@@ -480,7 +496,7 @@ class TelegramClientManager(
         val completion = registerOrPopCompletion(pendingMsg.id)
         val result = withTimeoutOrNull(20_000L) { completion.await() }
             ?: return@withContext Result.failure(
-                IllegalStateException("Timed out waiting for Telegram server. Check that your school Wi-Fi has internet access (no captive portal login pending).")
+                IllegalStateException("Timed out waiting for Telegram server. Check that your Wi-Fi has internet access (no captive portal login pending).")
             )
         result.fold(
             onSuccess = { msgId -> Result.success(TestMessageReceipt(title, msgId)) },
@@ -502,6 +518,85 @@ class TelegramClientManager(
     }
 
     /**
+     * Deletes any leftover staging folders from interrupted or killed upload sessions.
+     */
+    fun cleanupOrphanedStagingFiles() {
+        runCatching {
+            val stagingRoot = File(context.cacheDir, "upload_staging")
+            if (stagingRoot.exists()) {
+                stagingRoot.listFiles()?.forEach { it.deleteRecursively() }
+            }
+        }
+    }
+
+    /**
+     * Stages a [sourceUri] for TDLib upload (direct path for `file://`, cached copy for SAF `content://`),
+     * distinguishing missing/deleted files from transient read failures.
+     */
+    suspend fun stageForUpload(sourceUri: Uri, fileName: String): StageResult = withContext(Dispatchers.IO) {
+        if (sourceUri.scheme == "file") {
+            val directFile = sourceUri.path?.let { File(it) }
+            return@withContext when {
+                directFile == null || !directFile.exists() ->
+                    StageResult.Missing("File no longer exists on device")
+                !directFile.canRead() ->
+                    StageResult.Failed("File cannot be read")
+                else ->
+                    StageResult.Ready(StagedUploadFile(directFile.absolutePath, null))
+            }
+        }
+
+        val docExists = runCatching { DocumentFile.fromSingleUri(context, sourceUri)?.exists() }.getOrNull()
+        if (docExists == false) {
+            return@withContext StageResult.Missing("File no longer exists on device")
+        }
+
+        val jobDir = File(File(context.cacheDir, "upload_staging"), "job_${UUID.randomUUID()}").apply {
+            mkdirs()
+        }
+        val safeName = fileName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file.bin" }
+        val target = File(jobDir, safeName)
+
+        try {
+            val stream = context.contentResolver.openInputStream(sourceUri)
+                ?: return@withContext StageResult.Missing("File no longer accessible or deleted")
+            stream.use { input ->
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+            StageResult.Ready(StagedUploadFile(target.absolutePath, target))
+        } catch (_: FileNotFoundException) {
+            runCatching { jobDir.deleteRecursively() }
+            StageResult.Missing("File no longer exists on device")
+        } catch (t: Throwable) {
+            runCatching { jobDir.deleteRecursively() }
+            val stillExists = runCatching { DocumentFile.fromSingleUri(context, sourceUri)?.exists() }.getOrNull()
+            if (stillExists == false) {
+                StageResult.Missing("File no longer exists on device")
+            } else {
+                StageResult.Failed(t.message ?: "Could not read file from storage")
+            }
+        }
+    }
+
+    private fun deleteStagedTempFile(file: File?) {
+        if (file == null) return
+        runCatching {
+            file.delete()
+            file.parentFile?.let { parent ->
+                if (parent.name.startsWith("job_")) parent.deleteRecursively()
+            }
+        }
+    }
+
+    /**
      * Uploads a single file (photo, video, or document up to 2 GB / 4 GB) to [chatId].
      * Monitors [shouldContinue] every second and enforces a stall timeout so uploads never
      * hang indefinitely or silently fail in a loop.
@@ -513,33 +608,36 @@ class TelegramClientManager(
         mimeType: String,
         sendAsOriginalDocument: Boolean,
         shouldContinue: () -> Boolean,
-        onProgress: suspend (uploadedBytes: Long, totalBytes: Long) -> Unit
+        onProgress: suspend (uploadedBytes: Long, totalBytes: Long) -> Unit,
+        preStaged: StagedUploadFile? = null
     ): FileUploadResult = withContext(Dispatchers.IO) {
         val tdClient = client
-            ?: return@withContext FileUploadResult.FatalError("Telegram client not initialized")
+        if (tdClient == null) {
+            deleteStagedTempFile(preStaged?.tempFile)
+            return@withContext FileUploadResult.FatalError("Telegram client not initialized")
+        }
 
         if (_authState.value != TelegramAuthState.Ready) {
+            deleteStagedTempFile(preStaged?.tempFile)
             return@withContext FileUploadResult.FatalError("Telegram account is not signed in")
         }
 
         if (!shouldContinue()) {
+            deleteStagedTempFile(preStaged?.tempFile)
             return@withContext FileUploadResult.PausedWrongWifi
         }
 
-        var tempStagingFile: File? = null
-        val localPath: String = if (sourceUri.scheme == "file") {
-            val directPath = sourceUri.path
-            val directFile = directPath?.let { File(it) }
-            if (directFile == null || !directFile.exists() || !directFile.canRead()) {
-                return@withContext FileUploadResult.FileFailure("File no longer exists or cannot be read")
-            }
-            directFile.absolutePath
+        val staged = if (preStaged != null) {
+            preStaged
         } else {
-            val staged = stageUriToTempFile(sourceUri, fileName)
-                ?: return@withContext FileUploadResult.FileFailure("Could not read file from storage")
-            tempStagingFile = staged
-            staged.absolutePath
+            when (val stageRes = stageForUpload(sourceUri, fileName)) {
+                is StageResult.Ready -> stageRes.staged
+                is StageResult.Missing -> return@withContext FileUploadResult.FileMissing(stageRes.reason)
+                is StageResult.Failed -> return@withContext FileUploadResult.FileFailure(stageRes.reason)
+            }
         }
+        val tempStagingFile: File? = staged.tempFile
+        val localPath: String = staged.localPath
 
         var tempMessageId: Long? = null
         var trackedFileId: Int? = null
@@ -660,14 +758,7 @@ class TelegramClientManager(
                     trackedFileId?.let { progressByFileId.remove(it) }
                     tempMessageId?.let { pendingMessageCompletions.remove(it) }
                 }
-                tempStagingFile?.let { staged ->
-                    runCatching {
-                        staged.delete()
-                        staged.parentFile?.let { parent ->
-                            if (parent.name.startsWith("job_")) parent.deleteRecursively()
-                        }
-                    }
-                }
+                deleteStagedTempFile(tempStagingFile)
             }
         }
     }
@@ -855,29 +946,6 @@ class TelegramClientManager(
         } finally {
             runCatching { retriever.release() }
         }
-    }
-
-    private fun stageUriToTempFile(uri: Uri, originalName: String): File? {
-        return runCatching {
-            // Put staged file inside a unique subfolder so TDLib displays the clean original filename
-            val jobDir = File(File(context.cacheDir, "upload_staging"), "job_${UUID.randomUUID()}").apply {
-                mkdirs()
-            }
-            val safeName = originalName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "file.bin" }
-            val target = File(jobDir, safeName)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(target).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                    }
-                    output.flush()
-                }
-            } ?: return null
-            target
-        }.getOrNull()
     }
 
     private class WifiDisconnectedException : Exception("Disconnected from target Wi-Fi")

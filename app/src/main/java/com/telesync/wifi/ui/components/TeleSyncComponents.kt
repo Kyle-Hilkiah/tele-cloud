@@ -93,9 +93,14 @@ import com.telesync.wifi.ui.formatDurationMs
 import com.telesync.wifi.ui.theme.TeleSyncRadius
 import com.telesync.wifi.ui.theme.TeleSyncThemeTokens
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+private val videoDecodeSemaphore = Semaphore(3)
+private val imageDecodeSemaphore = Semaphore(6)
 
 private data class CachedMediaThumb(
     val bitmap: ImageBitmap?,
@@ -177,11 +182,38 @@ private suspend fun loadThumbnailData(
                 val file = File(path)
                 if (!file.exists()) return@runCatching null
                 if (mimeType.startsWith("image/")) {
-                    decodeSampledBitmapWithExif(path, sizePx)
+                    imageDecodeSemaphore.withPermit {
+                        decodeSampledBitmapWithExif(path, sizePx)
+                    }
                 } else {
+                    videoDecodeSemaphore.withPermit {
+                        val retriever = MediaMetadataRetriever()
+                        try {
+                            retriever.setDataSource(path)
+                            durationMs = retriever
+                                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                                ?.toLongOrNull() ?: 0L
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                                retriever.getScaledFrameAtTime(
+                                    -1,
+                                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                    sizePx,
+                                    sizePx
+                                )
+                            } else {
+                                retriever.frameAtTime
+                            }
+                        } finally {
+                            runCatching { retriever.release() }
+                        }
+                    }
+                }
+            }
+            mimeType.startsWith("video/") -> {
+                videoDecodeSemaphore.withPermit {
                     val retriever = MediaMetadataRetriever()
                     try {
-                        retriever.setDataSource(path)
+                        retriever.setDataSource(context, uri)
                         durationMs = retriever
                             .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                             ?.toLongOrNull() ?: 0L
@@ -200,41 +232,24 @@ private suspend fun loadThumbnailData(
                     }
                 }
             }
-            mimeType.startsWith("video/") -> {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    retriever.setDataSource(context, uri)
-                    durationMs = retriever
-                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                        ?.toLongOrNull() ?: 0L
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                        retriever.getScaledFrameAtTime(
-                            -1,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            sizePx,
-                            sizePx
-                        )
-                    } else {
-                        retriever.frameAtTime
-                    }
-                } finally {
-                    runCatching { retriever.release() }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                imageDecodeSemaphore.withPermit {
+                    context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
                 }
             }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
-            }
             else -> {
-                val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                } ?: return@runCatching null
-                val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                } ?: ExifInterface.ORIENTATION_NORMAL
-                applyExifOrientation(raw, orientation)
+                imageDecodeSemaphore.withPermit {
+                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    } ?: return@withPermit null
+                    val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )
+                    } ?: ExifInterface.ORIENTATION_NORMAL
+                    applyExifOrientation(raw, orientation)
+                }
             }
         }
     }.getOrNull()
@@ -264,8 +279,17 @@ fun MediaThumbnail(
     val isPdf = ext == "PDF" || mimeType.contains("pdf", ignoreCase = true)
     val isArchive = ext in setOf("ZIP", "RAR", "7Z", "TAR", "GZ") || mimeType.contains("zip", ignoreCase = true)
 
-    val thumbData by produceState(initialValue = CachedMediaThumb(null), uriString, mimeType) {
-        value = loadThumbnailData(context, uriString, mimeType, sizePx = if (size == null || size > 64.dp) 360 else 160)
+    val sizePx = if (size == null || size > 64.dp) 360 else 160
+    val cacheKey = remember(uriString, sizePx) { "$uriString@$sizePx" }
+    val cachedThumb = remember(cacheKey) { ThumbnailCache.get(cacheKey) }
+    val thumbData by produceState(
+        initialValue = cachedThumb ?: CachedMediaThumb(null),
+        cacheKey,
+        mimeType
+    ) {
+        if (cachedThumb == null) {
+            value = loadThumbnailData(context, uriString, mimeType, sizePx = sizePx)
+        }
     }
 
     val (bgColor, borderColor, iconTint, fallbackIcon) = when {

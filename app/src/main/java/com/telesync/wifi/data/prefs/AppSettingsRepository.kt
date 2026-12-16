@@ -28,8 +28,8 @@ data class AppSettings(
     val targetChannelId: Long = 0L,
     val targetChannelTitle: String = "",
     val autoSyncEnabled: Boolean = true,
-    /** When true, always sends everything as raw InputMessageDocument. When false (Smart default), viewable photos & MP4 videos show inline previews while PDFs/RAW/large files send as files. */
-    val sendAsOriginalDocument: Boolean = false,
+    /** When true (Original default), always sends everything as raw InputMessageDocument with full quality & EXIF. When false (Smart), viewable photos & MP4 videos show inline previews while PDFs/RAW/large files send as files. */
+    val sendAsOriginalDocument: Boolean = true,
     /** When true, only files modified on/after [backupSinceTimestamp] are automatically queued. */
     val onlyBackupNewFiles: Boolean = false,
     val backupSinceTimestamp: Long = 0L,
@@ -53,7 +53,7 @@ data class AppSettings(
             return when {
                 list.isEmpty() -> "Trusted Wi-Fi"
                 list.size == 1 -> list.first()
-                else -> "${list.first()} +${list.size - 1}"
+                else -> "Trusted Wi-Fi (${list.size})"
             }
         }
 
@@ -96,7 +96,7 @@ class AppSettingsRepository(private val context: Context) {
             targetChannelId = prefs[Keys.TARGET_CHANNEL_ID] ?: 0L,
             targetChannelTitle = prefs[Keys.TARGET_CHANNEL_TITLE] ?: "",
             autoSyncEnabled = prefs[Keys.AUTO_SYNC_ENABLED] ?: true,
-            sendAsOriginalDocument = prefs[Keys.SEND_AS_ORIGINAL_DOCUMENT] ?: false,
+            sendAsOriginalDocument = prefs[Keys.SEND_AS_ORIGINAL_DOCUMENT] ?: true,
             onlyBackupNewFiles = prefs[Keys.ONLY_BACKUP_NEW_FILES] ?: false,
             backupSinceTimestamp = prefs[Keys.BACKUP_SINCE_TIMESTAMP] ?: 0L,
             syncIntervalMinutes = prefs[Keys.SYNC_INTERVAL_MINUTES] ?: 15,

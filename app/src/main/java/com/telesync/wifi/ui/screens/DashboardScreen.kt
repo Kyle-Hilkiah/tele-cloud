@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Language
@@ -64,6 +65,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -144,6 +146,10 @@ fun DashboardScreen(
 
     var showToolsSheet by remember { mutableStateOf(false) }
     var showSkipAllDialog by remember { mutableStateOf(false) }
+    var locationBannerDismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(wifiState.isLocationEnabled) {
+        if (wifiState.isLocationEnabled) locationBannerDismissed = false
+    }
     // Mandatory Google Play Prominent Disclosure before requesting Foreground or Background Location
     var pendingLocationDisclosureForBackground by remember { mutableStateOf<Boolean?>(null) }
 
@@ -687,7 +693,7 @@ fun DashboardScreen(
                                             )
                                             Spacer(Modifier.width(7.dp))
                                             Text(
-                                                text = if (!canUploadIfManual) "Finish Setup first" else "Waiting for $targetSsidLabel Wi-Fi",
+                                                text = if (!canUploadIfManual) "Finish Setup first" else "Waiting for $targetSsidLabel",
                                                 style = ty.titleRow,
                                                 color = c.textSecondary
                                             )
@@ -1001,7 +1007,7 @@ fun DashboardScreen(
             // 5. Contextual Permission / GPS / XOS 14 Battery Banner (ALWAYS shown even on WRONG_WIFI!)
             item(key = "contextual_banner") {
                 when {
-                    !wifiState.locationPermissionGranted -> {
+                    settings.autoSyncEnabled && !syncState.isActive && !wifiState.locationPermissionGranted -> {
                         PermissionNoticeBanner(
                             icon = Icons.Rounded.ErrorOutline,
                             title = "Location permission required",
@@ -1013,19 +1019,24 @@ fun DashboardScreen(
                         )
                     }
 
-                    !wifiState.isLocationEnabled -> {
+                    settings.autoSyncEnabled &&
+                        !syncState.isActive &&
+                        !wifiState.isLocationEnabled &&
+                        wifiState.currentSsid.isNullOrBlank() &&
+                        !locationBannerDismissed -> {
                         PermissionNoticeBanner(
                             icon = Icons.Rounded.ErrorOutline,
-                            title = "Turn on Location (GPS) to detect Wi-Fi name",
-                            subtitle = "Android hides your connected Wi-Fi name while Location is off.",
+                            title = "Turn on Location for automatic sync",
+                            subtitle = "Android hides Wi-Fi names while Location is off. Manual uploads still work.",
                             actionLabel = "Enable",
                             onAction = {
                                 context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                            }
+                            },
+                            onDismiss = { locationBannerDismissed = true }
                         )
                     }
 
-                    !wifiState.backgroundLocationGranted -> {
+                    settings.autoSyncEnabled && !syncState.isActive && !wifiState.backgroundLocationGranted -> {
                         PermissionNoticeBanner(
                             icon = Icons.Rounded.ErrorOutline,
                             title = "Background Location off",
@@ -1439,7 +1450,8 @@ private fun PermissionNoticeBanner(
     title: String,
     subtitle: String,
     actionLabel: String,
-    onAction: () -> Unit
+    onAction: () -> Unit,
+    onDismiss: (() -> Unit)? = null
 ) {
     val c = TeleSyncThemeTokens.colors
     val ty = TeleSyncThemeTokens.typography
@@ -1452,7 +1464,7 @@ private fun PermissionNoticeBanner(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = icon,
@@ -1476,6 +1488,18 @@ private fun PermissionNoticeBanner(
                     .clickable(onClick = onAction)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             )
+            if (onDismiss != null) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss",
+                    tint = c.textTertiary,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(TeleSyncRadius.SM))
+                        .clickable(onClick = onDismiss)
+                        .padding(4.dp)
+                )
+            }
         }
     }
 }

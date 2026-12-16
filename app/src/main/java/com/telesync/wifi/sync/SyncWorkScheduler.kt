@@ -64,6 +64,7 @@ object SyncWorkScheduler {
     }
 
     fun stopImmediateSync(context: Context) {
+        SyncWorker.cancelActiveRun()
         WorkManager.getInstance(context).cancelUniqueWork(IMMEDIATE_WORK_NAME)
     }
 }

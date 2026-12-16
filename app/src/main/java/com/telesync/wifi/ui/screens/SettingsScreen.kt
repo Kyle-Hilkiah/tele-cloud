@@ -512,7 +512,7 @@ fun SettingsScreen(
                 HairlineDivider(modifier = Modifier.padding(start = 14.dp))
                 PreferenceToggleRow(
                     title = "Always Send as Uncompressed File",
-                    subtitle = "Off (Smart): Photos & MP4 videos preview inline; PDFs, RAW & large files send as files",
+                    subtitle = "On (Original): Full quality & EXIF metadata as files. Off (Smart): Inline previews (Telegram compresses photos).",
                     checked = settings.sendAsOriginalDocument,
                     onCheckedChange = { viewModel.setSendAsOriginalDocument(it) }
                 )

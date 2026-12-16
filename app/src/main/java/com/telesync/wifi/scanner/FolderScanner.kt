@@ -13,10 +13,19 @@ import com.telesync.wifi.data.db.UploadSource
 import com.telesync.wifi.data.db.UploadStatus
 import com.telesync.wifi.data.db.WatchedFolderDao
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Fast, batched folder scanner for both direct filesystem (`file://`) folders
@@ -56,20 +65,24 @@ class FolderScanner(
         }
         if (foldersToScan.isEmpty()) return@withContext 0
 
-        val knownFingerprints = uploadItemDao.getAllFingerprints().toHashSet()
-        val batch = ArrayList<UploadItemEntity>(BATCH_SIZE)
-        var newlyQueued = 0
-
-        suspend fun flushBatch() {
-            if (batch.isEmpty()) return
-            val inserted = uploadItemDao.insertAllIgnore(batch)
-            newlyQueued += inserted.count { it != -1L }
-            batch.clear()
+        val knownFingerprints: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply {
+            addAll(uploadItemDao.getAllFingerprints())
         }
+        val newlyQueued = AtomicInteger(0)
 
-        for (folder in foldersToScan) {
+        suspend fun scanSingleFolder(folder: com.telesync.wifi.data.db.WatchedFolderEntity) {
             currentCoroutineContext().ensureActive()
-            onFolderProgress?.invoke(folder.displayName, newlyQueued)
+            onFolderProgress?.invoke(folder.displayName, newlyQueued.get())
+            val batch = ArrayList<UploadItemEntity>(BATCH_SIZE)
+
+            suspend fun flushBatch() {
+                if (batch.isEmpty()) return
+                val inserted = uploadItemDao.insertAllIgnore(batch)
+                val count = inserted.count { it != -1L }
+                if (count > 0) newlyQueued.addAndGet(count)
+                batch.clear()
+            }
+
             val directFile = resolveToReadableFileDir(folder.treeUriString)
             if (directFile != null) {
                 scanFileDirectory(
@@ -86,7 +99,7 @@ class FolderScanner(
             } else {
                 val treeUri = Uri.parse(folder.treeUriString)
                 val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-                    ?: continue
+                    ?: return
                 scanSafDirectoryBulk(
                     treeUri = treeUri,
                     parentDocId = rootDocId,
@@ -101,8 +114,22 @@ class FolderScanner(
                 watchedFolderDao.updateLastScanned(folder.id)
             }
         }
-        flushBatch()
-        newlyQueued
+
+        if (foldersToScan.size == 1) {
+            scanSingleFolder(foldersToScan.first())
+        } else {
+            val folderSemaphore = Semaphore(3)
+            coroutineScope {
+                foldersToScan.map { folder ->
+                    async {
+                        folderSemaphore.withPermit {
+                            scanSingleFolder(folder)
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        newlyQueued.get()
     }
 
     /**
@@ -122,7 +149,7 @@ class FolderScanner(
         folderLabel: String,
         recursive: Boolean,
         minLastModified: Long,
-        knownFingerprints: HashSet<String>,
+        knownFingerprints: MutableSet<String>,
         batch: MutableList<UploadItemEntity>,
         flush: suspend () -> Unit
     ) {
@@ -184,7 +211,7 @@ class FolderScanner(
         folderLabel: String,
         recursive: Boolean,
         minLastModified: Long,
-        knownFingerprints: HashSet<String>,
+        knownFingerprints: MutableSet<String>,
         batch: MutableList<UploadItemEntity>,
         flush: suspend () -> Unit
     ) {
@@ -269,20 +296,33 @@ class FolderScanner(
     suspend fun enqueueManualUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         var added = 0
         for (uri in uris) {
-            runCatching {
+            val persisted = runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
-            }
+                true
+            }.getOrDefault(false)
 
             val meta = readUriMetadata(uri) ?: continue
             if (meta.sizeBytes <= 0L || meta.sizeBytes > MAX_FILE_SIZE_BYTES) continue
 
             val fingerprint = buildFingerprint(meta.displayName, meta.sizeBytes, meta.lastModified)
+
+            // Temporary share-sheet URIs (ACTION_SEND) expire when the Activity closes;
+            // copy them into app-private storage while read permission is still active.
+            var persistedCopyDir: File? = null
+            val resolvedUriString: String = if (!persisted && uri.scheme != "file") {
+                val copied = copyManualShareUri(uri, meta.displayName) ?: continue
+                persistedCopyDir = copied.parentFile
+                Uri.fromFile(copied).toString()
+            } else {
+                uri.toString()
+            }
+
             val insertedId = uploadItemDao.insertIgnore(
                 UploadItemEntity(
-                    uriString = uri.toString(),
+                    uriString = resolvedUriString,
                     displayName = meta.displayName,
                     mimeType = meta.mimeType,
                     sizeBytes = meta.sizeBytes,
@@ -293,9 +333,39 @@ class FolderScanner(
                     status = UploadStatus.QUEUED
                 )
             )
-            if (insertedId != -1L) added++
+            if (insertedId != -1L) {
+                added++
+            } else {
+                persistedCopyDir?.let { runCatching { it.deleteRecursively() } }
+            }
         }
         added
+    }
+
+    private fun copyManualShareUri(uri: Uri, originalName: String): File? {
+        return runCatching {
+            val shareDir = File(File(context.filesDir, "manual_uploads"), "share_${UUID.randomUUID()}").apply {
+                mkdirs()
+            }
+            val safeName = originalName.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "shared_file" }
+            val target = File(shareDir, safeName)
+            val stream = context.contentResolver.openInputStream(uri) ?: run {
+                shareDir.deleteRecursively()
+                return null
+            }
+            stream.use { input ->
+                FileOutputStream(target).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+            target
+        }.getOrNull()
     }
 
     private data class UriMeta(
