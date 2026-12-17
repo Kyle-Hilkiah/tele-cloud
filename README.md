@@ -4,6 +4,14 @@ A local-first native Android app (**Kotlin + Jetpack Compose**) that automatical
 
 ---
 
+## Screenshots
+
+| Home | Queue | Folders | Setup |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home.jpg" width="190" alt="Home screen" /> | <img src="docs/screenshots/queue.jpg" width="190" alt="Backup Queue" /> | <img src="docs/screenshots/folders.jpg" width="190" alt="Watched Folders" /> | <img src="docs/screenshots/setup.jpg" width="190" alt="Setup & Settings" /> |
+
+---
+
 ## Key Features
 
 - **Any Trusted Wi-Fi of Your Choice:** Add one or multiple trusted Wi-Fi networks (home, work, café, campus, hotspot — any network you choose). Uploads start automatically whenever you connect to a trusted Wi-Fi, stop immediately if you disconnect or remove a network from your trusted list, and support a 1-tap **Trust & Upload Now** or one-time upload option right from Home.
