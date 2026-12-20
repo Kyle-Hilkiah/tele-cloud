@@ -62,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -96,7 +97,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
 
 private val videoDecodeSemaphore = Semaphore(3)
@@ -139,26 +139,27 @@ private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
     }.getOrDefault(bitmap)
 }
 
-private fun decodeSampledBitmapWithExif(path: String, reqSize: Int): Bitmap? {
-    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, opts)
-    if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
-    var sample = 1
-    while (opts.outWidth / sample > reqSize * 2 || opts.outHeight / sample > reqSize * 2) {
-        sample *= 2
-    }
-    val decodeOpts = BitmapFactory.Options().apply {
-        inSampleSize = sample
+private fun decodeSampledBitmapWithExif(context: Context, uri: Uri, reqSize: Int): Bitmap? {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / inSampleSize > reqSize * 2) {
+            inSampleSize *= 2
+        }
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    val raw = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
+    val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        ?: return null
     val orientation = runCatching {
-        ExifInterface(path).getAttributeInt(
-            ExifInterface.TAG_ORIENTATION,
-            ExifInterface.ORIENTATION_NORMAL
-        )
-    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    return applyExifOrientation(raw, orientation)
+        resolver.openInputStream(uri)?.use {
+            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }
+    }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+    return applyExifOrientation(bitmap, orientation)
 }
 
 private suspend fun loadThumbnailData(
@@ -167,95 +168,42 @@ private suspend fun loadThumbnailData(
     mimeType: String,
     sizePx: Int
 ): CachedMediaThumb = withContext(Dispatchers.IO) {
-    if (!mimeType.startsWith("image/") && !mimeType.startsWith("video/")) {
-        return@withContext CachedMediaThumb(null, 0L)
-    }
     val cacheKey = "$uriString@$sizePx"
     ThumbnailCache.get(cacheKey)?.let { return@withContext it }
 
     val uri = Uri.parse(uriString)
     var durationMs = 0L
-    val bmp: Bitmap? = runCatching {
-        when {
-            uri.scheme == "file" -> {
-                val path = uri.path ?: return@runCatching null
-                val file = File(path)
-                if (!file.exists()) return@runCatching null
-                if (mimeType.startsWith("image/")) {
-                    imageDecodeSemaphore.withPermit {
-                        decodeSampledBitmapWithExif(path, sizePx)
-                    }
-                } else {
-                    videoDecodeSemaphore.withPermit {
-                        val retriever = MediaMetadataRetriever()
-                        try {
-                            retriever.setDataSource(path)
-                            durationMs = retriever
-                                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                                ?.toLongOrNull() ?: 0L
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                                retriever.getScaledFrameAtTime(
-                                    -1,
-                                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                    sizePx,
-                                    sizePx
-                                )
-                            } else {
-                                retriever.frameAtTime
-                            }
-                        } finally {
-                            runCatching { retriever.release() }
-                        }
-                    }
-                }
-            }
-            mimeType.startsWith("video/") -> {
-                videoDecodeSemaphore.withPermit {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(context, uri)
-                        durationMs = retriever
-                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                            ?.toLongOrNull() ?: 0L
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                            retriever.getScaledFrameAtTime(
-                                -1,
-                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                                sizePx,
-                                sizePx
-                            )
-                        } else {
-                            retriever.frameAtTime
-                        }
-                    } finally {
-                        runCatching { retriever.release() }
-                    }
-                }
-            }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                imageDecodeSemaphore.withPermit {
-                    context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null)
-                }
-            }
-            else -> {
-                imageDecodeSemaphore.withPermit {
-                    val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)
-                    } ?: return@withPermit null
-                    val orientation = context.contentResolver.openInputStream(uri)?.use { stream ->
-                        ExifInterface(stream).getAttributeInt(
-                            ExifInterface.TAG_ORIENTATION,
-                            ExifInterface.ORIENTATION_NORMAL
-                        )
-                    } ?: ExifInterface.ORIENTATION_NORMAL
-                    applyExifOrientation(raw, orientation)
-                }
-            }
+    val bmp = when {
+        mimeType.startsWith("image/") -> imageDecodeSemaphore.withPermit {
+            // Some document providers can open the original but cannot supply a thumbnail.
+            val preview = if (uri.scheme == "content" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching { context.contentResolver.loadThumbnail(uri, Size(sizePx, sizePx), null) }.getOrNull()
+            } else null
+            preview ?: runCatching { decodeSampledBitmapWithExif(context, uri, sizePx) }.getOrNull()
         }
-    }.getOrNull()
+        mimeType.startsWith("video/") -> videoDecodeSemaphore.withPermit {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (uri.scheme == "file") retriever.setDataSource(requireNotNull(uri.path))
+                    else retriever.setDataSource(context, uri)
+                    durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull() ?: 0L
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            -1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, sizePx, sizePx
+                        )
+                    } else retriever.frameAtTime
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        }
+        else -> null
+    }
 
     val result = CachedMediaThumb(bmp?.asImageBitmap(), durationMs)
-    ThumbnailCache.put(cacheKey, result)
+    if (bmp != null) ThumbnailCache.put(cacheKey, result)
     result
 }
 
@@ -281,14 +229,13 @@ fun MediaThumbnail(
 
     val sizePx = if (size == null || size > 64.dp) 360 else 160
     val cacheKey = remember(uriString, sizePx) { "$uriString@$sizePx" }
-    val cachedThumb = remember(cacheKey) { ThumbnailCache.get(cacheKey) }
-    val thumbData by produceState(
-        initialValue = cachedThumb ?: CachedMediaThumb(null),
-        cacheKey,
-        mimeType
-    ) {
-        if (cachedThumb == null) {
-            value = loadThumbnailData(context, uriString, mimeType, sizePx = sizePx)
+    // produceState keeps its initial value across key changes unless its group is recreated.
+    val thumbData by key(cacheKey, mimeType) {
+        val cached = remember { ThumbnailCache.get(cacheKey) }
+        produceState(initialValue = cached ?: CachedMediaThumb(null)) {
+            if (cached == null) {
+                value = loadThumbnailData(context, uriString, mimeType, sizePx)
+            }
         }
     }
 
@@ -432,26 +379,11 @@ private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, v
 
 @Composable
 fun TeleSyncBrandMark(modifier: Modifier = Modifier) {
-    val c = TeleSyncThemeTokens.colors
-    Box(
-        modifier = modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(Color.White)
-            .border(1.dp, c.borderHairline, RoundedCornerShape(9.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        Image(
-            painter = painterResource(id = R.drawable.ic_launcher_foreground),
-            contentDescription = "Tele Cloud",
-            modifier = Modifier
-                .size(34.dp)
-                .graphicsLayer {
-                    scaleX = 1.18f
-                    scaleY = 1.18f
-                }
-        )
-    }
+    Image(
+        painter = painterResource(R.drawable.tele_cloud_logo),
+        contentDescription = null,
+        modifier = modifier.size(39.dp, 26.dp)
+    )
 }
 
 @Composable

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Coordinates follow the original 1254 px artwork in docs/tele-cloud-logos/tele-cloud.png. -->
+    <string name="tele_cloud_upper" translatable="false">M305,883 C249,851 216,795 216,728 C216,625 301,540 408,546 C425,436 519,352 634,352 C724,352 800,405 837,484 Q813,497 791,519 L579,728 L508,657 C482,630 438,629 410,655 L345,721 C290,774 272,844 305,883 Z</string>
+    <string name="tele_cloud_lower" translatable="false">M305,883 C272,844 290,774 345,721 C372,695 415,692 443,719 L538,815 C557,833 588,833 607,815 L891,528 C975,557 1038,636 1038,723 C1038,817 961,902 876,902 L378,902 Q338,902 305,883 Z</string>
+</resources>

@@ -1,5 +1,13 @@
 package com.telesync.wifi.ui.screens
 
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.telesync.wifi.ui.components.CloudSheet
+import com.telesync.wifi.ui.components.CloudRow
+import com.telesync.wifi.ui.components.FolderArt
 import android.content.Intent
 import android.os.Build
 import android.provider.DocumentsContract
@@ -12,7 +20,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,21 +38,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderCopy
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,7 +61,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.telesync.wifi.data.db.WatchedFolderEntity
@@ -68,7 +70,6 @@ import com.telesync.wifi.ui.components.HairlineDivider
 import com.telesync.wifi.ui.components.HairlineGroupSurface
 import com.telesync.wifi.ui.components.SheetDragHandle
 import com.telesync.wifi.ui.components.VaultToggleSwitch
-import com.telesync.wifi.ui.components.bouncyClickable
 import com.telesync.wifi.ui.formatRelativeTime
 import com.telesync.wifi.ui.friendlyFolderPath
 import com.telesync.wifi.ui.theme.TeleSyncRadius
@@ -181,6 +182,16 @@ private fun buildGroupedEntries(folders: List<WatchedFolderEntity>): List<Watche
 @Composable
 fun FoldersScreen(viewModel: MainViewModel) {
     val c = TeleSyncThemeTokens.colors
+    var removing by remember { mutableStateOf<WatchedFolderEntity?>(null) }
+    removing?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Stop watching ${target.displayName}?") },
+            text = { Text("Queued files and existing backups will be kept.") },
+            confirmButton = { TextButton(onClick = { viewModel.removeFolder(target); removing = null }) { Text("Stop watching") } },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } }
+        )
+    }
     val ty = TeleSyncThemeTokens.typography
 
     val watchedFolders by viewModel.watchedFolders.collectAsState()
@@ -195,23 +206,18 @@ fun FoldersScreen(viewModel: MainViewModel) {
         watchedFolders.filter { parentGroupKeyFor(it) == "Download" }
     }
 
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var candidate by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var recursive by rememberSaveable { mutableStateOf(true) }
+    val manualFilesPicker = rememberBackupPicker(viewModel)
     val safFolderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        val uri = result.data?.data
-        if (uri != null) {
-            viewModel.addWatchedFolder(uri)
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            recursive = true
+            candidate = result.data?.data
         }
     }
-
-    val manualFilesPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) {
-            viewModel.addManualFiles(uris)
-        }
-    }
-
     fun launchSafPicker(initialPrimaryDocId: String? = null) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(
@@ -229,129 +235,83 @@ fun FoldersScreen(viewModel: MainViewModel) {
         safFolderLauncher.launch(intent)
     }
 
+    if (adding) CloudSheet("Add folder", { adding = false }, "Browse phone storage", confirm = {
+        adding = false
+        launchSafPicker()
+    }) {
+        Text("Choose a folder to back up automatically.", style = ty.bodyDefault, color = c.textSecondary)
+        SAF_PRESETS.forEach { preset ->
+            CloudRow(if (preset.isVirtualGroup) Icons.Rounded.Download else Icons.Rounded.Folder,
+                preset.label, if (preset.isVirtualGroup) "Loose files or watched subfolders"
+                else preset.primaryDocId.substringAfter(':'), onClick = {
+                    adding = false
+                    if (preset.isVirtualGroup) openedGroupName = "Download"
+                    else launchSafPicker(preset.primaryDocId)
+                })
+        }
+    }
+    candidate?.let { tree ->
+        val path = runCatching { DocumentsContract.getTreeDocumentId(tree).substringAfter(':') }.getOrDefault("Selected folder")
+        CloudSheet("Add folder", { candidate = null }, "Watch folder", confirm = {
+            candidate = null
+            viewModel.addWatchedFolder(tree, recursive)
+        }) {
+            Text(path, style = ty.headingSection, color = c.textPrimary)
+            Text("Files in this folder will be checked for automatic backup.", style = ty.bodyCompact,
+                color = c.textSecondary, modifier = Modifier.padding(vertical = 12.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Include subfolders", Modifier.weight(1f), style = ty.titleRow, color = c.textPrimary)
+                VaultToggleSwitch(checked = recursive, onCheckedChange = { recursive = it })
+            }
+            TextButton(onClick = { candidate = null; viewModel.reviewFolder(tree) }) {
+                Text("Add direct files once instead", color = c.brandPrimary)
+            }
+        }
+    }
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(watchedFolders.size) { listState.scrollToItem(0) }
     PullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = { viewModel.pullToRefreshFolders() },
         modifier = Modifier.fillMaxSize()
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = listState, modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = TeleSyncSpacing.Gutter,
                 end = TeleSyncSpacing.Gutter,
                 top = 8.dp,
                 bottom = 24.dp
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // 1. Screen Header ("Folders" + "N watched")
             item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Folders", style = ty.headingScreen, color = c.textPrimary)
-                    Text(
-                        text = "${watchedFolders.size} watched",
-                        style = ty.bodyCompact,
-                        color = c.brandPrimary
-                    )
-                }
-            }
-
-            // 2. Quick Presets (includes Download virtual group + SAF 1-tap shortcuts)
-            item(key = "presets") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Quick presets", style = ty.headingSection, color = c.textPrimary)
-                        Text("Tap to add or manage", style = ty.labelCaption, color = c.textTertiary)
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SAF_PRESETS.forEach { preset ->
-                            val isDownload = preset.isVirtualGroup
-                            val matchedSingle = if (!isDownload) {
-                                watchedFolders.firstOrNull { f ->
-                                    val pretty = friendlyFolderPath(f.treeUriString, f.displayName)
-                                    pretty.equals(preset.matchPathSuffix, ignoreCase = true) ||
-                                        f.displayName.equals(preset.label, ignoreCase = true)
-                                }
-                            } else null
-
-                            val isActive = if (isDownload) downloadFolders.isNotEmpty() else matchedSingle != null
-                            val chipLabel = if (isDownload && downloadFolders.isNotEmpty()) {
-                                "Download (${downloadFolders.size})"
-                            } else {
-                                preset.label
-                            }
-
-                            Surface(
-                                modifier = Modifier.bouncyClickable {
-                                    when {
-                                        isDownload -> openedGroupName = "Download"
-                                        matchedSingle != null -> inspectedFolder = matchedSingle
-                                        else -> launchSafPicker(preset.primaryDocId)
-                                    }
-                                },
-                                shape = RoundedCornerShape(TeleSyncRadius.Pill),
-                                color = if (isActive) c.brandTint else c.bgSurface,
-                                border = BorderStroke(1.dp, if (isActive) c.brandBorder else c.borderHairline)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isActive) Icons.Rounded.Check else Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        tint = if (isActive) c.brandPrimary else c.textSecondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = chipLabel,
-                                        style = ty.bodyCompact,
-                                        color = if (isActive) c.brandDeep else c.textSecondary
-                                    )
-                                }
-                            }
-                        }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Folders", Modifier.weight(1f), style = ty.headingScreen, color = c.textPrimary)
+                    TextButton(onClick = { adding = true }) {
+                        Icon(Icons.Rounded.Add, null, tint = c.brandPrimary)
+                        Text("Add folder", color = c.brandPrimary, style = ty.titleRow)
                     }
                 }
             }
-
-            // 3. Primary Add Custom Folder CTA
-            item(key = "pickers") {
-                Button(
-                    onClick = { launchSafPicker(null) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    shape = RoundedCornerShape(TeleSyncRadius.CTA),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = c.brandPrimary,
-                        contentColor = Color.White
-                    ),
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CreateNewFolder,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Choose Folder to Auto-Back Up", style = ty.titleRow, color = Color.White)
+            item(key = "overview") {
+                val n = watchedFolders.count { it.enabled }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(23.dp)).background(c.brandTint)
+                    .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (n == 1) "1 active folder" else "$n active folders", style = ty.headingSection, color = c.textPrimary)
+                        Spacer(Modifier.height(5.dp))
+                        Text(if (n == 0) "Choose a folder to get started." else "New files back up on trusted Wi‑Fi.",
+                            style = ty.bodyCompact, color = c.textSecondary)
+                    }
+                    FolderArt()
                 }
             }
-
-            // 4. Watched Folders Grouped List (subfolders neatly collapsed under parent groups!)
+            item(key = "downloads") {
+                CloudRow(Icons.Rounded.Download, "Pick loose files in Downloads", "One-time backup · No subfolders",
+                    onClick = { manualFilesPicker(true) }, highlighted = true)
+            }
             item(key = "watched_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -359,7 +319,10 @@ fun FoldersScreen(viewModel: MainViewModel) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Watched folders", style = ty.headingSection, color = c.textPrimary)
-                    Text("Tap row to manage", style = ty.labelCaption, color = c.textTertiary)
+                    TextButton(onClick = { viewModel.scanFoldersNow() }, enabled = watchedFolders.any { it.enabled }) {
+                        Icon(Icons.Rounded.Refresh, null, Modifier.size(17.dp))
+                        Text("Scan all", style = ty.labelPill)
+                    }
                 }
             }
 
@@ -376,7 +339,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Tap Download above to group Download subfolders cleanly under one row, or tap Camera / Screenshots to grant access.",
+                            text = "Tap Add folder to choose a folder. For Downloads you can watch individual subfolders.",
                             style = ty.bodyDefault,
                             color = c.textSecondary
                         )
@@ -384,7 +347,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                 }
             } else {
                 item(key = "watched_list") {
-                    HairlineGroupSurface(cornerRadius = TeleSyncRadius.LG) {
+                    Column {
                         groupedEntries.forEachIndexed { idx, entry ->
                             when (entry) {
                                 is WatchedListEntry.FolderGroup -> {
@@ -413,37 +376,8 @@ fun FoldersScreen(viewModel: MainViewModel) {
                 }
             }
 
-            // 5. Helpful Tip (Share to Tele Cloud + Download grouping)
-            item(key = "saf_note") {
-                HairlineGroupSurface(
-                    cornerRadius = TeleSyncRadius.MD,
-                    backgroundColor = c.bgSubtle,
-                    borderColor = c.borderHairline,
-                    contentPadding = PaddingValues(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Info,
-                            contentDescription = null,
-                            tint = c.textTertiary,
-                            modifier = Modifier
-                                .padding(top = 1.dp)
-                                .size(15.dp)
-                        )
-                        Text(
-                            text = "Subfolders inside Download (or any shared parent) stay neatly grouped in one row. For loose files directly in Downloads, tap Download → Pick files, or Share → Tele Cloud from your Files app.",
-                            style = ty.labelCaption,
-                            color = c.textSecondary
-                        )
-                    }
-                }
-            }
         }
     }
-
     // Virtual Folder Group Sheet (e.g. "Download" — add/toggle/remove subfolders inside one clean sheet!)
     openedGroupName?.let { groupName ->
         val groupFolders = watchedFolders.filter { parentGroupKeyFor(it) == groupName }
@@ -461,7 +395,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .navigationBarsPadding().verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -470,7 +404,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = groupName,
                             style = ty.headingScreen,
@@ -578,7 +512,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                                         modifier = Modifier
                                             .size(20.dp)
                                             .clip(CircleShape)
-                                            .clickable { viewModel.removeFolder(sub) }
+                                            .clickable { openedGroupName = null; removing = sub }
                                     )
                                 }
                                 if (idx < groupFolders.lastIndex) {
@@ -591,7 +525,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
 
                 // Primary CTA: Add another subfolder directly inside this parent folder!
                 Button(
-                    onClick = { launchSafPicker(initialDocId) },
+                    onClick = { openedGroupName = null; launchSafPicker(initialDocId) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp),
@@ -601,7 +535,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Add subfolder from $groupName", style = ty.titleRow, color = Color.White)
+                    Text("Add subfolder from $groupName", style = ty.titleRow, color = c.textInverse)
                 }
 
                 // Secondary Row: Pick loose files from root Download + Scan All
@@ -611,7 +545,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                 ) {
                     if (isDownloadGroup) {
                         OutlinedButton(
-                            onClick = { manualFilesPicker.launch(arrayOf("*/*")) },
+                            onClick = { openedGroupName = null; manualFilesPicker(true) },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(42.dp),
@@ -631,7 +565,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                     if (groupFolders.isNotEmpty()) {
                         OutlinedButton(
                             onClick = {
-                                viewModel.scanFoldersNow()
+                                viewModel.scanFoldersNow(groupFolders.map { it.id }.toSet())
                                 openedGroupName = null
                             },
                             modifier = Modifier
@@ -668,7 +602,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .navigationBarsPadding().verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
@@ -677,9 +611,9 @@ fun FoldersScreen(viewModel: MainViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Folder Inspector · ${liveFolder.displayName}",
+                            text = liveFolder.displayName,
                             style = ty.headingSection,
                             color = c.textPrimary
                         )
@@ -705,7 +639,7 @@ fun FoldersScreen(viewModel: MainViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text("Include subfolders", style = ty.titleRow, color = c.textPrimary)
                             Text(
                                 text = "Also scan nested folders inside ${liveFolder.displayName}",
@@ -719,14 +653,20 @@ fun FoldersScreen(viewModel: MainViewModel) {
                         )
                     }
                 }
-
+                if (liveFolder.treeUriString.startsWith("content:")) {
+                    TextButton(onClick = {
+                        inspectedFolder = null
+                        viewModel.reviewFolder(android.net.Uri.parse(liveFolder.treeUriString))
+                    }) { Text("Choose direct files once") }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
+                        enabled = liveFolder.enabled,
                         onClick = {
-                            viewModel.scanFoldersNow()
+                            viewModel.scanFoldersNow(setOf(liveFolder.id))
                             inspectedFolder = null
                         },
                         modifier = Modifier
@@ -743,12 +683,12 @@ fun FoldersScreen(viewModel: MainViewModel) {
                     }
                     OutlinedButton(
                         onClick = {
-                            viewModel.removeFolder(liveFolder)
+                            removing = liveFolder
                             inspectedFolder = null
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .heightIn(min = 48.dp),
                         shape = RoundedCornerShape(TeleSyncRadius.MD),
                         border = BorderStroke(1.dp, c.statusErrorBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
@@ -782,7 +722,7 @@ private fun FolderGroupRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onTapGroup)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -863,7 +803,7 @@ private fun WatchedFolderRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onTapRow)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {

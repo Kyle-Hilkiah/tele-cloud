@@ -1,7 +1,12 @@
 package com.telesync.wifi.ui.screens
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.key
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,7 +37,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -75,7 +79,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -89,13 +92,11 @@ import com.telesync.wifi.ui.components.HairlineDivider
 import com.telesync.wifi.ui.components.HairlineGroupSurface
 import com.telesync.wifi.ui.components.MediaPreview16x9
 import com.telesync.wifi.ui.components.MediaThumbnail
-import com.telesync.wifi.ui.components.SegmentedTabTrack
 import com.telesync.wifi.ui.components.SheetDragHandle
 import com.telesync.wifi.ui.components.bouncyClickable
 import com.telesync.wifi.ui.formatBytes
 import com.telesync.wifi.ui.formatCompactCount
 import com.telesync.wifi.ui.formatCount
-import com.telesync.wifi.ui.formatDateGroupHeader
 import com.telesync.wifi.ui.formatDateTimeCompact
 import com.telesync.wifi.ui.formatTimeShort
 import com.telesync.wifi.ui.friendlyFolderBadge
@@ -113,28 +114,39 @@ fun QueueScreen(
 ) {
     val c = TeleSyncThemeTokens.colors
     val ty = TeleSyncThemeTokens.typography
-    val haptic = LocalHapticFeedback.current
 
     val settings by viewModel.settings.collectAsState()
     val accountProfile by viewModel.accountProfile.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
     val counts by viewModel.counts.collectAsState()
-    val pendingItems by viewModel.pendingItems.collectAsState()
-    val completedItems by viewModel.completedItems.collectAsState()
-    val failedItems by viewModel.failedItems.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var searchQuery by remember { mutableStateOf("") }
-    var isGridMode by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isGridMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var inspectedItem by remember { mutableStateOf<UploadItemEntity?>(null) }
     var showBulkMenuSheet by remember { mutableStateOf(false) }
+    val completedItems by viewModel.completedItems.collectAsState()
+    var confirmBulk by remember { mutableStateOf<String?>(null) }
+    confirmBulk?.let { operation ->
+        val clear = operation == "clear"
+        androidx.compose.material3.AlertDialog(onDismissRequest = { confirmBulk = null },
+            title = { Text(if (clear) "Clear uploaded history?" else "Skip pending and failed files?") },
+            text = { Text(if (clear) "This hides completed records. Your Telegram files and duplicate checks stay intact."
+                else "You can return skipped files to the queue with Restore skipped.") },
+            dismissButton = { TextButton(onClick = { confirmBulk = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = {
+                confirmBulk = null
+                if (clear) viewModel.hideCompletedHistory() else viewModel.skipAllPending()
+            }) { Text(if (clear) "Hide history" else "Skip files") } })
+    }
 
     LaunchedEffect(requestedFilterTab) {
         if (requestedFilterTab in 0..2) {
             selectedTab = requestedFilterTab
             selectedIds = emptySet()
+            searchQuery = ""
             onFilterConsumed()
         }
     }
@@ -144,33 +156,19 @@ fun QueueScreen(
         onMultiSelectChanged(isMultiSelect)
     }
 
-    val filePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isNotEmpty()) viewModel.addManualFiles(uris)
-    }
-
+    val filePicker = rememberBackupPicker(viewModel)
     val totalPending = counts.pending + counts.uploading
-    val rawList = when (selectedTab) {
-        0 -> pendingItems
-        1 -> completedItems
-        else -> failedItems
+    var limit by remember(selectedTab, searchQuery) { mutableIntStateOf(300) }
+    val result by key(selectedTab, searchQuery) {
+        remember(selectedTab, searchQuery, limit) { viewModel.browse(selectedTab, searchQuery, limit + 1) }
+            .collectAsState(initial = emptyList())
     }
-    val filteredList = remember(rawList, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) rawList
-        else rawList.filter {
-            it.displayName.contains(q, ignoreCase = true) ||
-                (it.folderName?.contains(q, ignoreCase = true) == true)
-        }
-    }
-
-    val groupedByDate = remember(filteredList) {
-        filteredList.groupBy { item ->
-            val ts = if (item.status == UploadStatus.COMPLETED) item.completedAt ?: item.lastModified else item.lastModified
-            formatDateGroupHeader(ts)
-        }.toList()
-    }
+    val filteredList = remember(result, limit) { result.take(limit) }
+    val more = result.size > limit
+    val selectable = remember(filteredList) { filteredList.filterNot {
+        it.status == UploadStatus.COMPLETED || it.status == UploadStatus.UPLOADING
+    }.map { it.id }.toSet() }
+    BackHandler(isMultiSelect) { selectedIds = emptySet() }
 
     val maxUploadLimit = if (accountProfile?.isPremium == true) {
         TELEGRAM_STANDARD_LIMIT_BYTES * 2L
@@ -178,12 +176,12 @@ fun QueueScreen(
         TELEGRAM_STANDARD_LIMIT_BYTES
     }
 
-    val selectedBytes = remember(selectedIds, rawList) {
-        rawList.filter { it.id in selectedIds }.sumOf { it.sizeBytes }
+    val selectedBytes = remember(selectedIds, filteredList) {
+        filteredList.filter { it.id in selectedIds }.sumOf { it.sizeBytes }
     }
 
     fun toggleSelection(id: Long) {
-        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+        if (id in selectable) selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -221,17 +219,13 @@ fun QueueScreen(
                         )
                     }
                     Text(
-                        text = if (selectedIds.size == filteredList.size) "Clear" else "Select all",
+                        text = if (selectedIds == selectable) "Clear" else if (more) "Select loaded" else "Select all",
                         style = ty.titleRow,
                         color = c.brandPrimary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(TeleSyncRadius.SM))
                             .clickable {
-                                selectedIds = if (selectedIds.size == filteredList.size) {
-                                    emptySet()
-                                } else {
-                                    filteredList.map { it.id }.toSet()
-                                }
+                                selectedIds = if (selectedIds == selectable) emptySet() else selectable
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     )
@@ -247,72 +241,18 @@ fun QueueScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            modifier = Modifier.bouncyClickable { filePicker.launch(arrayOf("*/*")) },
-                            shape = RoundedCornerShape(TeleSyncRadius.Pill),
-                            color = c.brandTint,
-                            border = BorderStroke(1.dp, c.brandBorder)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Add,
-                                    contentDescription = null,
-                                    tint = c.brandPrimary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Add Files",
-                                    style = ty.labelPill,
-                                    color = c.brandPrimary
-                                )
-                            }
+                        TextButton(onClick = { filePicker(false) }) {
+                            Icon(Icons.Rounded.Add, null, Modifier.size(18.dp), tint = c.brandPrimary)
+                            Text("Add files", style = ty.titleRow, color = c.brandPrimary)
                         }
-                        Surface(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .bouncyClickable { showBulkMenuSheet = true },
-                            shape = CircleShape,
-                            color = c.bgSurface,
-                            border = BorderStroke(1.dp, c.borderHairline)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreHoriz,
-                                    contentDescription = "Queue options",
-                                    tint = c.textPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                        androidx.compose.material3.IconButton(onClick = { showBulkMenuSheet = true }) {
+                            Icon(Icons.Rounded.MoreHoriz, "Queue actions", tint = c.textPrimary)
                         }
                     }
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-
-            // 2. Segmented Switcher (Pending / Uploaded / Failed)
-            SegmentedTabTrack(
-                options = listOf(
-                    "Pending ${formatCompactCount(totalPending)}",
-                    "Uploaded ${formatCompactCount(counts.completed)}",
-                    "Failed ${counts.failed}"
-                ),
-                selectedIndex = selectedTab,
-                onSelect = { idx ->
-                    selectedTab = idx
-                    selectedIds = emptySet()
-                },
-                highlightColorAtIndex = { idx ->
-                    if (idx == 2 && counts.failed > 0) c.statusError else null
-                }
-            )
-
-            Spacer(Modifier.height(10.dp))
-
+            Spacer(Modifier.height(8.dp))
             // 3. Search + List/Grid Switcher Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -320,11 +260,8 @@ fun QueueScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (isMultiSelect) {
-                    val datePreview = groupedByDate.firstOrNull()?.first.orEmpty()
                     Text(
-                        text = listOf(datePreview, "${formatBytes(selectedBytes)} selected")
-                            .filter { it.isNotBlank() }
-                            .joinToString("  ·  "),
+                        text = "${formatBytes(selectedBytes)} selected",
                         style = ty.bodyCompact,
                         color = c.textSecondary,
                         modifier = Modifier.weight(1f),
@@ -335,10 +272,9 @@ fun QueueScreen(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .height(38.dp),
-                        shape = RoundedCornerShape(TeleSyncRadius.MD),
-                        color = c.bgSurface,
-                        border = BorderStroke(1.dp, c.borderHairline)
+                            .height(46.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        color = c.bgSubtle
                     ) {
                         Row(
                             modifier = Modifier
@@ -355,13 +291,8 @@ fun QueueScreen(
                             )
                             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                                 if (searchQuery.isEmpty()) {
-                                    val tabWord = when (selectedTab) {
-                                        0 -> "pending"
-                                        1 -> "uploaded"
-                                        else -> "failed"
-                                    }
                                     Text(
-                                        text = "Search ${rawList.size} $tabWord files…",
+                                        text = "Search all files",
                                         style = ty.bodyCompact,
                                         color = c.textTertiary,
                                         maxLines = 1,
@@ -419,7 +350,34 @@ fun QueueScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // 4. Content Feed (Pull-to-Refresh + List OR 3x3 Photo Grid)
+            if (searchQuery.isBlank()) {
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("Pending" to totalPending, "Uploaded" to counts.completed, "Failed" to counts.failed)
+                        .forEachIndexed { idx, (title, num) ->
+                            val active = idx == selectedTab
+                            val color = if (active) c.brandPrimary else c.textSecondary
+                            Column(Modifier.weight(1f).clickable { selectedTab = idx; selectedIds = emptySet() },
+                                horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$title ${formatCompactCount(num)}", style = ty.labelPill, color = color,
+                                    modifier = Modifier.padding(vertical = 13.dp))
+                                Box(Modifier.fillMaxWidth().height(2.dp).background(if (active) color else c.borderHairline))
+                            }
+                        }
+                }
+            }
+            if (!isMultiSelect && filteredList.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(when {
+                        searchQuery.isNotBlank() -> "Search results"
+                        selectedTab == 0 -> "Next in line"
+                        selectedTab == 1 -> "Recently backed up"
+                        else -> "Needs attention"
+                    }, Modifier.weight(1f), color = c.textSecondary, style = ty.labelPill)
+                    if (selectable.isNotEmpty()) TextButton(onClick = { selectedIds = setOf(selectable.first()) }) {
+                        Text("Select", color = c.brandPrimary, style = ty.labelPill)
+                    }
+                }
+            }
             PullToRefreshBox(
                 isRefreshing = isRefreshing,
                 onRefresh = { viewModel.pullToRefreshDashboard() },
@@ -430,7 +388,7 @@ fun QueueScreen(
                         selectedTab = selectedTab,
                         hasSearchQuery = searchQuery.isNotBlank(),
                         skippedCount = counts.skipped,
-                        onAddFiles = { filePicker.launch(arrayOf("*/*")) },
+                        onAddFiles = { filePicker(false) },
                         onRestoreSkipped = { viewModel.restoreSkipped() },
                         onClearSearch = { searchQuery = "" }
                     )
@@ -442,93 +400,34 @@ fun QueueScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        groupedByDate.forEach { (dateLabel, itemsInGroup) ->
-                            item(span = { GridItemSpan(3) }, key = "gh_$dateLabel") {
-                                Text(
-                                    text = dateLabel,
-                                    style = ty.labelCaption,
-                                    color = c.textTertiary,
-                                    modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                                )
-                            }
-                            items(itemsInGroup, key = { it.id }) { item ->
-                                val isChecked = item.id in selectedIds
-                                QueueGridTile(
-                                    item = item,
-                                    isMultiSelect = isMultiSelect,
-                                    isSelected = isChecked,
-                                    isOversized = item.sizeBytes > maxUploadLimit,
-                                    onTap = {
-                                        if (isMultiSelect) toggleSelection(item.id)
-                                        else inspectedItem = item
-                                    },
-                                    onLongPress = {
-                                        if (selectedTab != 1) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            toggleSelection(item.id)
-                                        }
-                                    }
-                                )
-                            }
+                        items(filteredList, key = { it.id }) { item ->
+                            QueueGridTile(item = item, isMultiSelect = isMultiSelect, isSelected = item.id in selectedIds,
+                                isOversized = item.sizeBytes > maxUploadLimit,
+                                onTap = { if (isMultiSelect) toggleSelection(item.id) else inspectedItem = item },
+                                onLongPress = { toggleSelection(item.id) })
+                        }
+                        if (more) item(span = { GridItemSpan(3) }) {
+                            TextButton(onClick = { limit += 300 }) { Text("Show more") }
                         }
                     }
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = if (isMultiSelect) 84.dp else 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        groupedByDate.forEach { (dateLabel, itemsInGroup) ->
-                            item(key = "lh_$dateLabel") {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        text = dateLabel,
-                                        style = ty.labelCaption,
-                                        color = c.textTertiary,
-                                        modifier = Modifier.padding(start = 2.dp)
-                                    )
-                                    HairlineGroupSurface(cornerRadius = TeleSyncRadius.LG) {
-                                        itemsInGroup.forEachIndexed { idx, item ->
-                                            val liveBytes = if (item.status == UploadStatus.UPLOADING) {
-                                                syncState.activeItemUploadedBytes[item.id] ?: item.uploadedBytes
-                                            } else {
-                                                item.uploadedBytes
-                                            }
-                                            QueueMediaRow(
-                                                item = item,
-                                                liveUploadedBytes = liveBytes,
-                                                isMultiSelect = isMultiSelect,
-                                                isSelected = item.id in selectedIds,
-                                                isOversized = item.sizeBytes > maxUploadLimit,
-                                                onTap = {
-                                                    if (isMultiSelect) toggleSelection(item.id)
-                                                    else inspectedItem = item
-                                                },
-                                                onLongPress = {
-                                                    if (selectedTab != 1) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        toggleSelection(item.id)
-                                                    }
-                                                }
-                                            )
-                                            if (idx < itemsInGroup.lastIndex) {
-                                                HairlineDivider(modifier = Modifier.padding(start = 66.dp))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        items(count = filteredList.size, key = { filteredList[it].id }) { idx ->
+                            val item = filteredList[idx]
+                            QueueMediaRow(item = item,
+                                liveUploadedBytes = syncState.activeItemUploadedBytes[item.id] ?: item.uploadedBytes,
+                                isMultiSelect = isMultiSelect, isSelected = item.id in selectedIds,
+                                isOversized = item.sizeBytes > maxUploadLimit,
+                                onTap = { if (isMultiSelect) toggleSelection(item.id) else inspectedItem = item },
+                                onLongPress = { toggleSelection(item.id) })
+                            HairlineDivider(Modifier.padding(start = 60.dp))
                         }
-
-                        if (rawList.size >= 300) {
-                            item(key = "cap_note") {
-                                Text(
-                                    text = "Showing latest 300 items for smooth scrolling. All ${formatCount(totalPending)} pending files remain safely queued.",
-                                    style = ty.labelCaption,
-                                    color = c.textTertiary,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                                )
-                            }
+                        if (more) item {
+                            TextButton(onClick = { limit += 300 }, modifier = Modifier.fillMaxWidth()) { Text("Show more") }
                         }
                     }
                 }
@@ -617,7 +516,7 @@ fun QueueScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .navigationBarsPadding().verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -701,7 +600,7 @@ fun QueueScreen(
                 }
 
                 // Footer Actions
-                if (item.status != UploadStatus.COMPLETED) {
+                if (item.status != UploadStatus.COMPLETED && item.status != UploadStatus.UPLOADING) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -725,7 +624,7 @@ fun QueueScreen(
                         }
                         Button(
                             onClick = {
-                                viewModel.retrySingleItem(item.id)
+                                viewModel.syncSelectedNow(setOf(item.id))
                                 inspectedItem = null
                             },
                             modifier = Modifier
@@ -734,7 +633,7 @@ fun QueueScreen(
                             shape = RoundedCornerShape(TeleSyncRadius.MD),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = c.brandPrimary,
-                                contentColor = Color.White
+                                contentColor = c.textInverse
                             ),
                             elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp)
                         ) {
@@ -743,7 +642,7 @@ fun QueueScreen(
                             Text(
                                 text = if (item.status == UploadStatus.FAILED) "Retry upload" else "Sync now",
                                 style = ty.titleRow,
-                                color = Color.White
+                                color = c.textInverse
                             )
                         }
                     }
@@ -766,7 +665,7 @@ fun QueueScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
+                    .navigationBarsPadding().verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -792,7 +691,7 @@ fun QueueScreen(
                         enabled = totalPending > 0,
                         onClick = {
                             showBulkMenuSheet = false
-                            viewModel.skipAllPending()
+                            confirmBulk = "skip"
                         }
                     )
                     HairlineDivider()
@@ -816,7 +715,7 @@ fun QueueScreen(
                         enabled = completedItems.isNotEmpty(),
                         onClick = {
                             showBulkMenuSheet = false
-                            viewModel.hideCompletedHistory()
+                            confirmBulk = "clear"
                         }
                     )
                 }
@@ -878,7 +777,7 @@ private fun QueueMediaRow(
                 onClick = onTap,
                 onLongClick = onLongPress
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {

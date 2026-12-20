@@ -49,9 +49,10 @@ class FolderScanner(
     suspend fun scanAllWatchedFolders(
         minLastModified: Long = 0L,
         skipIfScannedWithinMs: Long = 0L,
+        folderIds: Set<Long>? = null,
         onFolderProgress: ((folderName: String, discoveredSoFar: Int) -> Unit)? = null
     ): Int = withContext(Dispatchers.IO) {
-        val folders = watchedFolderDao.getEnabledFolders()
+        val folders = watchedFolderDao.getEnabledFolders().filter { folderIds == null || it.id in folderIds }
         if (folders.isEmpty()) return@withContext 0
 
         val now = System.currentTimeMillis()
@@ -293,21 +294,47 @@ class FolderScanner(
         }
     }
 
-    suspend fun enqueueManualUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
+    data class Pick(val uri: Uri, val name: String, val size: Long, val unknownPath: Boolean)
+
+    suspend fun preview(uris: List<Uri>, downloads: Boolean, maxBytes: Long) = withContext(Dispatchers.IO) {
+        val seen = uploadItemDao.getAllFingerprints().toHashSet()
+        uris.distinct().mapNotNull { uri ->
+            currentCoroutineContext().ensureActive()
+            if (uri.scheme != "content") return@mapNotNull null
+            try {
+                val path = if (uri.authority == "com.android.externalstorage.documents")
+                    DocumentsContract.getDocumentId(uri).substringAfter(':') else null
+                if (downloads && path != null && !path.substringBeforeLast('/', "").equals("Download", true))
+                    return@mapNotNull null
+                val meta = readUriMetadata(uri) ?: return@mapNotNull null
+                if (meta.mimeType == DocumentsContract.Document.MIME_TYPE_DIR || meta.sizeBytes !in 1..maxBytes ||
+                    !seen.add(buildFingerprint(meta.displayName, meta.sizeBytes, meta.lastModified))) null
+                else Pick(uri, meta.displayName, meta.sizeBytes, downloads && path == null)
+            } catch (_: RuntimeException) {
+                currentCoroutineContext().ensureActive()
+                null
+            }
+        }
+    }
+    suspend fun enqueueManualUris(uris: List<Uri>, maxBytes: Long = MAX_FILE_SIZE_BYTES): Int = withContext(Dispatchers.IO) {
+        val seen = uploadItemDao.getAllFingerprints().toHashSet()
+        // Keep headroom for persisted folder grants on older Android versions.
+        var grants = context.contentResolver.persistedUriPermissions.size
         var added = 0
         for (uri in uris) {
-            val persisted = runCatching {
+            currentCoroutineContext().ensureActive()
+            val meta = runCatching { readUriMetadata(uri) }.getOrNull() ?: continue
+            if (meta.sizeBytes !in 1..maxBytes || meta.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) continue
+            val fingerprint = buildFingerprint(meta.displayName, meta.sizeBytes, meta.lastModified)
+            if (!seen.add(fingerprint)) continue
+            val persisted = grants < 100 && runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
+                grants++
                 true
             }.getOrDefault(false)
-
-            val meta = readUriMetadata(uri) ?: continue
-            if (meta.sizeBytes <= 0L || meta.sizeBytes > MAX_FILE_SIZE_BYTES) continue
-
-            val fingerprint = buildFingerprint(meta.displayName, meta.sizeBytes, meta.lastModified)
 
             // Temporary share-sheet URIs (ACTION_SEND) expire when the Activity closes;
             // copy them into app-private storage while read permission is still active.

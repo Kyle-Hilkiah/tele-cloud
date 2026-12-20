@@ -95,7 +95,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
             val settings by viewModel.settings.collectAsState()
@@ -155,7 +155,7 @@ class MainActivity : ComponentActivity() {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
                 }
                 if (uri != null) {
-                    viewModel.addManualFiles(listOf(uri))
+                    viewModel.reviewFiles(listOf(uri))
                     pendingTabFromIntent = 1
                 }
             }
@@ -167,7 +167,7 @@ class MainActivity : ComponentActivity() {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
                 }
                 if (!uris.isNullOrEmpty()) {
-                    viewModel.addManualFiles(uris)
+                    viewModel.reviewFiles(uris)
                     pendingTabFromIntent = 1
                 }
             }
@@ -256,6 +256,10 @@ private fun TeleSyncRootApp(
         viewModel.clearBanner()
     }
 
+    com.telesync.wifi.ui.screens.FileReview(viewModel) {
+        queueInitialFilter = 0
+        navigateToTab(1)
+    }
     Scaffold(
         containerColor = c.bgCanvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -329,6 +333,7 @@ private fun TeleSyncRootApp(
 
                 3 -> SettingsScreen(
                     viewModel = viewModel,
+                    onFolders = { navigateToTab(2) },
                     openChannelPickerImmediately = openChannelPickerInSetup,
                     onConsumeChannelPickerRequest = { openChannelPickerInSetup = false }
                 )
@@ -378,7 +383,7 @@ private fun TeleSyncBottomBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(width = 50.dp, height = 30.dp)
+                            .size(width = 56.dp, height = 30.dp)
                                 .clip(RoundedCornerShape(TeleSyncRadius.Pill))
                                 .background(if (selected) c.brandTint else androidx.compose.ui.graphics.Color.Transparent),
                             contentAlignment = Alignment.Center

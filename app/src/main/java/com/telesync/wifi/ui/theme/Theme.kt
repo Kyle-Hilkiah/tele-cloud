@@ -68,17 +68,17 @@ data class TeleSyncColorTokens(
 /** Page 1 — "Editorial Daylight Vault" (Vault Light) */
 val VaultLightColors = TeleSyncColorTokens(
     isDark = false,
-    bgCanvas = Color(0xFFF6F8FA),
+    bgCanvas = Color(0xFFFFFFFF),
     bgSurface = Color(0xFFFFFFFF),
-    bgSubtle = Color(0xFFEEF2F6),
-    borderHairline = Color(0xFFE2E8F0),
+    bgSubtle = Color(0xFFF3F6FA),
+    borderHairline = Color(0xFFE6ECF3),
     borderStrong = Color(0xFFCBD5E1),
-    textPrimary = Color(0xFF0F172A),
-    textSecondary = Color(0xFF475569),
-    textTertiary = Color(0xFF7B8798),
+    textPrimary = Color(0xFF102239),
+    textSecondary = Color(0xFF54667B),
+    textTertiary = Color(0xFF586B81),
     textInverse = Color(0xFFFFFFFF),
-    brandPrimary = Color(0xFF0F6CBD),
-    brandTint = Color(0xFFEBF4FF),
+    brandPrimary = Color(0xFF0866D1),
+    brandTint = Color(0xFFE9F3FF),
     brandBorder = Color(0xFFBFDDFB),
     brandDeep = Color(0xFF0B4F8A),
     statusSuccess = Color(0xFF0E8A5F),
@@ -93,24 +93,24 @@ val VaultLightColors = TeleSyncColorTokens(
     bulkBarBg = Color(0xFF0F172A),
     bulkBarText = Color(0xFFF8FAFC),
     ringTrack = Color(0xFFE2E8F0),
-    navActiveIcon = Color(0xFF0F6CBD),
+    navActiveIcon = Color(0xFF0866D1),
     navInactiveIcon = Color(0xFF64748B)
 )
 
 /** Page 2 Screen 06 — "Obsidian Vault" (OLED Dark Mode) */
 val ObsidianDarkColors = TeleSyncColorTokens(
     isDark = true,
-    bgCanvas = Color(0xFF0B0F14),
-    bgSurface = Color(0xFF121821),
-    bgSubtle = Color(0xFF18212E),
-    borderHairline = Color(0xFF1F2A38),
+    bgCanvas = Color(0xFF10161F),
+    bgSurface = Color(0xFF10161F),
+    bgSubtle = Color(0xFF1C2735),
+    borderHairline = Color(0xFF283747),
     borderStrong = Color(0xFF2C3B4F),
-    textPrimary = Color(0xFFF8FAFC),
-    textSecondary = Color(0xFF94A3B8),
-    textTertiary = Color(0xFF64748B),
+    textPrimary = Color(0xFFECF4FF),
+    textSecondary = Color(0xFFACBFD4),
+    textTertiary = Color(0xFFA2B6CB),
     textInverse = Color(0xFF0B0F14),
-    brandPrimary = Color(0xFF3B9EFF),
-    brandTint = Color(0xFF10263F),
+    brandPrimary = Color(0xFF8EC4FF),
+    brandTint = Color(0xFF17375A),
     brandBorder = Color(0xFF1D446E),
     brandDeep = Color(0xFF60A5FA),
     statusSuccess = Color(0xFF34D399),
@@ -125,7 +125,7 @@ val ObsidianDarkColors = TeleSyncColorTokens(
     bulkBarBg = Color(0xFF1E293B),
     bulkBarText = Color(0xFFF8FAFC),
     ringTrack = Color(0xFF1E293B),
-    navActiveIcon = Color(0xFF3B9EFF),
+    navActiveIcon = Color(0xFF8EC4FF),
     navInactiveIcon = Color(0xFF64748B)
 )
 
@@ -164,14 +164,14 @@ data class TeleSyncTypeScale(
     val headingScreen: TextStyle = TextStyle(
         fontFamily = PlusJakartaSans,
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-        letterSpacing = (-0.3).sp
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.7).sp
     ),
     val headingSection: TextStyle = TextStyle(
         fontFamily = PlusJakartaSans,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 16.sp,
         lineHeight = 20.sp,
         letterSpacing = (-0.1).sp
     ),

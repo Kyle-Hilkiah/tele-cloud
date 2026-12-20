@@ -1,5 +1,10 @@
 package com.telesync.wifi.ui.screens
 
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.TextButton
+import com.telesync.wifi.ui.components.CloudRow
+import com.telesync.wifi.ui.components.CloudSheet
+import androidx.compose.foundation.layout.*
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -11,11 +16,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -78,12 +81,9 @@ import com.telesync.wifi.ui.components.HairlineDivider
 import com.telesync.wifi.ui.components.HairlineGroupSurface
 import com.telesync.wifi.ui.components.SegmentedTabTrack
 import com.telesync.wifi.ui.components.SheetDragHandle
-import com.telesync.wifi.ui.components.StatusPill
 import com.telesync.wifi.ui.components.VaultToggleSwitch
 import com.telesync.wifi.ui.components.bouncyClickable
-import com.telesync.wifi.ui.formatCount
 import com.telesync.wifi.ui.theme.TeleSyncRadius
-import com.telesync.wifi.ui.theme.TeleSyncSpacing
 import com.telesync.wifi.ui.theme.TeleSyncThemeTokens
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -91,7 +91,8 @@ import com.telesync.wifi.ui.theme.TeleSyncThemeTokens
 fun SettingsScreen(
     viewModel: MainViewModel,
     openChannelPickerImmediately: Boolean = false,
-    onConsumeChannelPickerRequest: () -> Unit = {}
+    onConsumeChannelPickerRequest: () -> Unit = {},
+    onFolders: () -> Unit = {}
 ) {
     val c = TeleSyncThemeTokens.colors
     val ty = TeleSyncThemeTokens.typography
@@ -131,394 +132,227 @@ fun SettingsScreen(
     val step3Done = settings.targetChannelId != 0L && step2Done
     val vaultReady = step1Done && step2Done && step3Done
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = TeleSyncSpacing.Gutter,
-            end = TeleSyncSpacing.Gutter,
-            top = 8.dp,
-            bottom = 24.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // 1. Header ("Setup" + "✓ Vault Ready" pill)
-        item(key = "header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    val watched by viewModel.watchedFolders.collectAsState()
+    var wifiSheet by remember { mutableStateOf(false) }
+    var guide by remember { mutableStateOf(false) }
+    fun openChannel() {
+        if (step2Done) {
+            viewModel.loadMyChannels()
+            showChannelPickerSheet = true
+        } else showTelegramAuthSheet = true
+    }
+    if (wifiSheet) CloudSheet("Trusted Wi-Fi", { wifiSheet = false }, "Done", confirm = { wifiSheet = false }) {
+        Spacer(Modifier.height(4.dp))
+        val liveWifiLine = when {
+            wifiState.isConnectedToWifi && !wifiState.currentSsid.isNullOrBlank() ->
+                "Connected now: ${wifiState.currentSsid}"
+            wifiState.isConnectedToWifi ->
+                "Connected to Wi-Fi (turn on Location/GPS to read name)"
+            else ->
+                "Not connected to Wi-Fi right now"
+        }
+        Text(
+            text = liveWifiLine,
+            style = ty.labelCaption,
+            color = if (wifiState.isConnectedToWifi) c.textSecondary else c.textTertiary
+        )
+
+        if (trustedSsids.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text("Setup", style = ty.headingScreen, color = c.textPrimary)
-                if (vaultReady) {
-                    StatusPill(
-                        label = "✓ Vault Ready",
-                        textColor = c.statusSuccess,
-                        backgroundColor = c.statusSuccessTint,
-                        borderColor = c.statusSuccessBorder
-                    )
-                } else {
-                    StatusPill(
-                        label = "Setup incomplete",
-                        textColor = c.statusPaused,
-                        backgroundColor = c.statusPausedTint,
-                        borderColor = c.statusPausedBorder
-                    )
+                trustedSsids.forEach { ssid ->
+                    val isActiveNow = ssid == matchedSsid
+                    Surface(
+                        shape = RoundedCornerShape(TeleSyncRadius.Pill),
+                        color = if (isActiveNow) c.statusSuccessTint else c.brandTint,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isActiveNow) c.statusSuccessBorder else c.brandBorder
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = null,
+                                tint = if (isActiveNow) c.statusSuccess else c.brandPrimary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = ssid,
+                                style = ty.monoCompact,
+                                color = if (isActiveNow) c.statusSuccess else c.brandDeep,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Remove $ssid",
+                                tint = if (isActiveNow) c.statusSuccess else c.brandPrimary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .clickable { viewModel.removeTrustedSsid(ssid) }
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // 2. Unified Vertical-Rail Stepper (Steps 1-3 inside ONE clean HairlineGroupSurface)
-        item(key = "unified_stepper") {
-            HairlineGroupSurface(
-                cornerRadius = TeleSyncRadius.LG,
-                contentPadding = PaddingValues(14.dp)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(38.dp),
+                shape = RoundedCornerShape(TeleSyncRadius.Thumb),
+                color = c.bgSubtle,
+                border = BorderStroke(1.dp, c.borderHairline)
             ) {
-                // Step 1 — Trusted Wi-Fi Networks (supports multiple instant-upload Wi-Fi SSIDs)
-                StepperSectionRow(
-                    stepNumber = 1,
-                    isComplete = step1Done,
-                    showRailBelow = true
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("1. Trusted Wi-Fi", style = ty.titleRow, color = c.textPrimary)
-                        val (sLabel, sColor) = when {
-                            wifiMatched -> "Matched" to c.statusSuccess
-                            step1Done -> "${trustedSsids.size} saved" to c.brandPrimary
-                            else -> "Required" to c.statusPaused
-                        }
-                        Text(sLabel, style = ty.labelPill, color = sColor)
-                    }
-
-                    Spacer(Modifier.height(4.dp))
-                    val liveWifiLine = when {
-                        wifiState.isConnectedToWifi && !wifiState.currentSsid.isNullOrBlank() ->
-                            "Connected now: ${wifiState.currentSsid}"
-                        wifiState.isConnectedToWifi ->
-                            "Connected to Wi-Fi (turn on Location/GPS to read name)"
-                        else ->
-                            "Not connected to Wi-Fi right now"
-                    }
-                    Text(
-                        text = liveWifiLine,
-                        style = ty.labelCaption,
-                        color = if (wifiState.isConnectedToWifi) c.textSecondary else c.textTertiary
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = c.textTertiary,
+                        modifier = Modifier.size(15.dp)
                     )
-
-                    if (trustedSsids.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            trustedSsids.forEach { ssid ->
-                                val isActiveNow = ssid == matchedSsid
-                                Surface(
-                                    shape = RoundedCornerShape(TeleSyncRadius.Pill),
-                                    color = if (isActiveNow) c.statusSuccessTint else c.brandTint,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isActiveNow) c.statusSuccessBorder else c.brandBorder
-                                    )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Wifi,
-                                            contentDescription = null,
-                                            tint = if (isActiveNow) c.statusSuccess else c.brandPrimary,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = ssid,
-                                            style = ty.monoCompact,
-                                            color = if (isActiveNow) c.statusSuccess else c.brandDeep,
-                                            maxLines = 1
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Remove $ssid",
-                                            tint = if (isActiveNow) c.statusSuccess else c.brandPrimary,
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clip(CircleShape)
-                                                .clickable { viewModel.removeTrustedSsid(ssid) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp),
-                            shape = RoundedCornerShape(TeleSyncRadius.Thumb),
-                            color = c.bgSubtle,
-                            border = BorderStroke(1.dp, c.borderHairline)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Wifi,
-                                    contentDescription = null,
-                                    tint = c.textTertiary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Box(modifier = Modifier.weight(1f)) {
-                                    if (ssidInput.isEmpty()) {
-                                        Text(
-                                            text = if (trustedSsids.isEmpty()) "e.g. ACITY" else "Add another Wi-Fi…",
-                                            style = ty.monoCompact,
-                                            color = c.textTertiary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = ssidInput,
-                                        onValueChange = { ssidInput = it },
-                                        singleLine = true,
-                                        textStyle = ty.monoCompact.copy(fontSize = 12.sp, color = c.textPrimary),
-                                        cursorBrush = SolidColor(c.brandPrimary),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-
-                        val hasTyped = ssidInput.trim().isNotBlank()
-                        Surface(
-                            modifier = Modifier
-                                .height(38.dp)
-                                .bouncyClickable {
-                                    if (hasTyped) {
-                                        viewModel.addTrustedSsid(ssidInput)
-                                        ssidInput = ""
-                                    } else {
-                                        viewModel.addCurrentWifiToTrusted()
-                                    }
-                                },
-                            shape = RoundedCornerShape(TeleSyncRadius.Thumb),
-                            color = c.brandTint,
-                            border = BorderStroke(1.dp, c.brandBorder)
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 11.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (hasTyped) "+ Add" else "Add Current",
-                                    style = ty.labelPill,
-                                    color = c.brandPrimary,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-
-                // Step 2 — Telegram Account
-                StepperSectionRow(
-                    stepNumber = 2,
-                    isComplete = step2Done,
-                    showRailBelow = true
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("2. Telegram Account", style = ty.titleRow, color = c.textPrimary)
-                        val (sLabel, sColor) = when (authState) {
-                            TelegramAuthState.Ready -> "Signed in" to c.statusSuccess
-                            TelegramAuthState.Connecting -> "Connecting…" to c.brandPrimary
-                            else -> "Sign in" to c.statusPaused
-                        }
-                        Text(sLabel, style = ty.labelPill, color = sColor)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (ssidInput.isEmpty()) {
                             Text(
-                                text = when {
-                                    step2Done -> accountProfile?.displayHandle ?: "Telegram account connected"
-                                    settings.hasTelegramApiCredentials -> "API ID ${settings.apiId} saved — finish login"
-                                    else -> "Connect with my.telegram.org API keys"
-                                },
+                                text = if (trustedSsids.isEmpty()) "e.g. ACITY" else "Add another Wi-Fi…",
                                 style = ty.monoCompact,
-                                color = c.textPrimary,
+                                color = c.textTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = if (step2Done) {
-                                    "TDLib verified · ${if (accountProfile?.isPremium == true) "4 GB" else "2 GB"} limit"
-                                } else {
-                                    "Direct MTProto upload to your private channel"
-                                },
-                                style = ty.labelCaption,
-                                color = c.textSecondary
-                            )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (step2Done) "Manage" else "Connect",
-                            style = ty.bodyCompact,
-                            color = c.brandPrimary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(TeleSyncRadius.SM))
-                                .clickable { showTelegramAuthSheet = true }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        BasicTextField(
+                            value = ssidInput,
+                            onValueChange = { ssidInput = it },
+                            singleLine = true,
+                            textStyle = ty.monoCompact.copy(fontSize = 12.sp, color = c.textPrimary),
+                            cursorBrush = SolidColor(c.brandPrimary),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                }
-
-                // Step 3 — Target Channel
-                StepperSectionRow(
-                    stepNumber = 3,
-                    isComplete = step3Done,
-                    showRailBelow = false
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("3. Target Channel", style = ty.titleRow, color = c.textPrimary)
-                        val (sLabel, sColor) = if (step3Done) "Can post" to c.statusSuccess else "Select" to c.statusPaused
-                        Text(sLabel, style = ty.labelPill, color = sColor)
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Text(
-                        text = if (settings.targetChannelTitle.isNotBlank()) {
-                            "Private Channel: ${settings.targetChannelTitle}"
-                        } else {
-                            "No personal channel selected yet"
-                        },
-                        style = ty.bodyCompact,
-                        color = c.textPrimary
-                    )
-                    if (lastTestReceipt != null && lastTestReceipt!!.channelTitle == settings.targetChannelTitle) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Delivered test · msg #${formatCount(lastTestReceipt!!.messageId.toInt())} ✓",
-                            style = ty.monoCompact,
-                            color = c.statusSuccess
-                        )
-                    } else if (settings.targetChannelId != 0L) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "ID ${settings.targetChannelId}",
-                            style = ty.monoCompact,
-                            color = c.textTertiary
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                if (step2Done) {
-                                    viewModel.loadMyChannels()
-                                    showChannelPickerSheet = true
-                                } else {
-                                    showTelegramAuthSheet = true
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp),
-                            shape = RoundedCornerShape(TeleSyncRadius.Thumb),
-                            border = BorderStroke(1.dp, c.brandBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = c.brandTint,
-                                contentColor = c.brandPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text("Pick Channel", style = ty.labelPill, maxLines = 1)
-                        }
-                        val verifiedReceipt = lastTestReceipt != null && lastTestReceipt!!.channelTitle == settings.targetChannelTitle
-                        OutlinedButton(
-                            onClick = { viewModel.sendTestMessageToChannel() },
-                            enabled = step3Done && !isBusy,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(38.dp),
-                            shape = RoundedCornerShape(TeleSyncRadius.Thumb),
-                            border = BorderStroke(
-                                1.dp,
-                                if (verifiedReceipt) c.statusSuccessBorder else c.borderHairline
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (verifiedReceipt) c.statusSuccessTint else c.bgSurface,
-                                contentColor = if (verifiedReceipt) c.statusSuccess else c.textPrimary
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text(
-                                text = if (verifiedReceipt) "Test Sent ✓" else "Send Test",
-                                style = ty.labelPill,
-                                maxLines = 1
-                            )
-                        }
                     }
                 }
             }
-        }
 
+            val hasTyped = ssidInput.trim().isNotBlank()
+            Surface(
+                modifier = Modifier
+                    .height(38.dp)
+                    .bouncyClickable {
+                        if (hasTyped) {
+                            viewModel.addTrustedSsid(ssidInput)
+                            ssidInput = ""
+                        } else {
+                            viewModel.addCurrentWifiToTrusted()
+                        }
+                    },
+                shape = RoundedCornerShape(TeleSyncRadius.Thumb),
+                color = c.brandTint,
+                border = BorderStroke(1.dp, c.brandBorder)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (hasTyped) "+ Add" else "Add Current",
+                        style = ty.labelPill,
+                        color = c.brandPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+                    }
+    }
+    val steps: @Composable () -> Unit = {
+        CloudRow(Icons.Rounded.Wifi, "Trusted Wi-Fi",
+            when {
+                wifiMatched -> "$matchedSsid · Connected"
+                trustedSsids.size == 1 -> "${trustedSsids.first()} · Trusted"
+                step1Done -> "${trustedSsids.size} trusted networks"
+                else -> "Choose a network"
+            },
+            onClick = { guide = false; wifiSheet = true })
+        HairlineDivider(Modifier.padding(start = 52.dp))
+        CloudRow(Icons.Rounded.AccountCircle, "Telegram account",
+            if (step2Done) "Signed in · Verified" else "Connect your Telegram account",
+            onClick = { guide = false; showTelegramAuthSheet = true })
+        HairlineDivider(Modifier.padding(start = 52.dp))
+        CloudRow(Icons.Rounded.Lock, "Destination",
+            if (step3Done) settings.targetChannelTitle.ifBlank { settings.targetChannelId.toString() } else "Choose a Telegram channel",
+            onClick = { guide = false; openChannel() })
+        if (step3Done) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(lastTestReceipt?.takeIf { it.channelTitle == settings.targetChannelTitle }?.let { "Delivered · #${it.messageId}" }
+                    ?: "Check delivery", Modifier.weight(1f), style = ty.labelCaption, color = c.textSecondary)
+                TextButton(onClick = { viewModel.sendTestMessageToChannel() }, enabled = !isBusy) { Text("Send test") }
+            }
+        }
+        HairlineDivider(Modifier.padding(start = 52.dp))
+        CloudRow(Icons.Rounded.Folder, "Folders", "${watched.count { it.enabled }} active",
+            onClick = { guide = false; onFolders() })
+    }
+    if (guide) CloudSheet("Set up a backup", { guide = false }) {
+        Text("Connect Telegram, choose a trusted network and destination, then add folders. Changes apply to this backup.",
+            style = ty.bodyCompact, color = c.textSecondary)
+        steps()
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Setup", Modifier.weight(1f), style = ty.headingScreen, color = c.textPrimary)
+                TextButton(onClick = { guide = true }) { Text(if (vaultReady) "Backup setup" else "Get started") }
+            }
+            steps()
+            HairlineDivider(Modifier.padding(start = 52.dp))
+            CloudRow(Icons.Rounded.VerifiedUser, "Permissions", "Review access in Android settings", onClick = {
+                context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}")))
+            })
+        }
         // 3. Preferences Section
         item(key = "prefs_header") {
             Text("Preferences", style = ty.headingSection, color = c.textPrimary)
         }
         item(key = "prefs_group") {
-            HairlineGroupSurface(cornerRadius = TeleSyncRadius.LG) {
+            Column {
                 PreferenceToggleRow(
-                    title = "Auto-sync on Trusted Wi-Fi",
-                    subtitle = "Run automatically when joining ${settings.primarySsidLabel}",
+                    title = "Auto-sync on trusted Wi-Fi",
+                    subtitle = "Start when you connect",
                     checked = settings.autoSyncEnabled,
                     onCheckedChange = { viewModel.setAutoSyncEnabled(it) }
                 )
                 HairlineDivider(modifier = Modifier.padding(start = 14.dp))
                 PreferenceToggleRow(
-                    title = "Always Send as Uncompressed File",
-                    subtitle = "On (Original): Full quality & EXIF metadata as files. Off (Smart): Inline previews (Telegram compresses photos).",
+                    title = "Keep original quality",
+                    subtitle = if (settings.sendAsOriginalDocument) "Upload uncompressed files" else "Inline previews may compress photos",
                     checked = settings.sendAsOriginalDocument,
                     onCheckedChange = { viewModel.setSendAsOriginalDocument(it) }
                 )
                 HairlineDivider(modifier = Modifier.padding(start = 14.dp))
                 PreferenceToggleRow(
-                    title = "Only Back Up New Files",
+                    title = "Only back up new files",
                     subtitle = "Skip media created before setup",
                     checked = settings.onlyBackupNewFiles,
                     onCheckedChange = { viewModel.setOnlyBackupNewFiles(it) }
@@ -536,7 +370,7 @@ fun SettingsScreen(
                     AppThemeMode.DARK -> 2
                 }
                 SegmentedTabTrack(
-                    options = listOf("System", "Daylight", "Obsidian Dark"),
+                    options = listOf("System", "Light", "Dark"),
                     selectedIndex = themeIdx,
                     onSelect = { idx ->
                         viewModel.setThemeMode(
@@ -652,7 +486,7 @@ fun SettingsScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = c.brandPrimary),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp)
                 ) {
-                    Text("Close", style = ty.titleRow, color = Color.White)
+                    Text("Close", style = ty.titleRow, color = c.textInverse)
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -685,9 +519,11 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Connect Telegram", style = ty.headingScreen, color = c.textPrimary)
+                    Text(if (step2Done) "Telegram account" else "Connect Telegram",
+                        style = ty.headingScreen, color = c.textPrimary)
                     Text(
-                        "Files upload directly via TDLib MTProto to your private channel.",
+                        if (step2Done) "Signed in. Files upload directly to your private channel."
+                        else "Files upload directly via TDLib MTProto to your private channel.",
                         style = ty.bodyDefault,
                         color = c.textSecondary
                     )
@@ -748,10 +584,12 @@ fun SettingsScreen(
                     label = "Telegram API Hash",
                     value = apiHashText,
                     onValueChange = { apiHashText = it },
-                    placeholder = "32-character hex hash"
+                    placeholder = "32-character hex hash",
+                    keyboardType = KeyboardType.Password,
+                    isPassword = true
                 )
 
-                if (authState == TelegramAuthState.WaitPhoneNumber || authState == TelegramAuthState.Ready || settings.hasTelegramApiCredentials) {
+                if (authState == TelegramAuthState.WaitPhoneNumber) {
                     SheetLabeledField(
                         label = "Phone number",
                         value = phoneText,
@@ -782,10 +620,11 @@ fun SettingsScreen(
                     )
                 }
 
-                // Dual Footer (Sign out + Verify & connect)
-                Row(
+                // Let Sign out take its natural width and wrap the primary action on narrow screens.
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (step2Done || settings.hasTelegramApiCredentials) {
                         OutlinedButton(
@@ -793,9 +632,8 @@ fun SettingsScreen(
                                 viewModel.logoutTelegram()
                                 showTelegramAuthSheet = false
                             },
-                            modifier = Modifier
-                                .weight(0.42f)
-                                .height(46.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                             shape = RoundedCornerShape(TeleSyncRadius.MD),
                             border = BorderStroke(1.dp, c.statusErrorBorder),
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -803,7 +641,7 @@ fun SettingsScreen(
                                 contentColor = c.statusError
                             )
                         ) {
-                            Text("Sign out", style = ty.titleRow)
+                            Text("Sign out", style = ty.titleRow, textAlign = TextAlign.Center)
                         }
                     }
 
@@ -830,7 +668,9 @@ fun SettingsScreen(
                         enabled = !isBusy,
                         modifier = Modifier
                             .weight(1f)
-                            .height(46.dp),
+                            .widthIn(min = 150.dp)
+                            .heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         shape = RoundedCornerShape(TeleSyncRadius.MD),
                         colors = ButtonDefaults.buttonColors(containerColor = c.brandPrimary),
                         elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp)
@@ -838,11 +678,12 @@ fun SettingsScreen(
                         if (isBusy) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
-                                color = Color.White,
+                                color = c.textInverse,
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            Text(primaryActionLabel, style = ty.titleRow, color = Color.White)
+                            Text(primaryActionLabel, style = ty.titleRow, color = c.textInverse,
+                                textAlign = TextAlign.Center)
                         }
                     }
                 }
@@ -1033,7 +874,7 @@ fun SettingsScreen(
                             colors = ButtonDefaults.buttonColors(containerColor = c.brandPrimary),
                             elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp)
                         ) {
-                            Text("Verify", style = ty.bodyCompact, color = Color.White)
+                            Text("Verify", style = ty.bodyCompact, color = c.textInverse)
                         }
                     }
                 } else {
@@ -1057,69 +898,6 @@ fun SettingsScreen(
         }
     }
 }
-
-@Composable
-private fun StepperSectionRow(
-    stepNumber: Int,
-    isComplete: Boolean,
-    showRailBelow: Boolean,
-    content: @Composable () -> Unit
-) {
-    val c = TeleSyncThemeTokens.colors
-    val ty = TeleSyncThemeTokens.typography
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.fillMaxHeight()
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(if (isComplete) c.statusSuccessTint else c.brandTint)
-                    .border(
-                        1.dp,
-                        if (isComplete) c.statusSuccessBorder else c.brandBorder,
-                        CircleShape
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isComplete) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = c.statusSuccess,
-                        modifier = Modifier.size(13.dp)
-                    )
-                } else {
-                    Text(
-                        text = "$stepNumber",
-                        style = ty.monoCompact.copy(fontSize = 10.5.sp),
-                        color = c.brandPrimary
-                    )
-                }
-            }
-            if (showRailBelow) {
-                Box(
-                    modifier = Modifier
-                        .padding(vertical = 4.dp)
-                        .width(1.5.dp)
-                        .weight(1f)
-                        .background(if (isComplete) c.statusSuccessBorder else c.borderHairline)
-                )
-            }
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            content()
-        }
-    }
-}
-
 @Composable
 private fun PreferenceToggleRow(
     title: String,

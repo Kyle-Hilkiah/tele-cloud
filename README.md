@@ -4,6 +4,10 @@ A local-first native Android app (**Kotlin + Jetpack Compose**) that automatical
 
 ---
 
+## App logo
+
+The [original Tele Cloud logo](docs/tele-cloud-logos/tele-cloud.png) is the reference for new artwork. The [shared vector paths](app/src/main/res/values/tele_cloud_paths.xml) define the cloud on Home, the launcher, notifications and the Quick Settings tile.
+
 ## Screenshots
 
 | Home | Queue | Folders | Setup |

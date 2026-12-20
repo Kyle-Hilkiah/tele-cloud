@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="39dp" android:height="26dp"
+    android:viewportWidth="825" android:viewportHeight="550">
+    <group android:translateX="-214.5" android:translateY="-352">
+        <path android:fillColor="#14DCD7" android:pathData="@string/tele_cloud_upper" />
+        <path android:fillColor="#0046FD" android:pathData="@string/tele_cloud_lower" />
+    </group>
+</vector>

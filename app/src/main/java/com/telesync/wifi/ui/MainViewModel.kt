@@ -1,5 +1,7 @@
 package com.telesync.wifi.ui
-
+import android.provider.DocumentsContract
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -34,6 +36,37 @@ import java.io.File
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as TeleSyncApp
+
+    fun browse(tab: Int, term: String, limit: Int) =
+        app.database.uploadItemDao().browse(tab, term.trim(), limit)
+
+    fun reviewFolder(tree: Uri) {
+        reviewJob?.cancel()
+        _review.value = Review(false)
+        reviewJob = viewModelScope.launch {
+            try {
+                val files = withContext(Dispatchers.IO) {
+                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                    val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    buildList {
+                        app.contentResolver.query(children, columns, null, null, null)?.use { cursor ->
+                            while (cursor.moveToNext()) {
+                                if (cursor.getString(1) != DocumentsContract.Document.MIME_TYPE_DIR)
+                                    add(DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)))
+                            }
+                        }
+                    }
+                }
+                val items = app.folderScanner.preview(files, false, maxBytes)
+                _review.value = Review(false, loading = false, items = items, excluded = files.size - items.size)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _review.value = null
+                _statusBanner.value = "Unable to read this folder."
+            }
+        }
+    }
 
     val settings: StateFlow<AppSettings> = app.settingsRepository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -374,23 +407,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Watched Folders ---
 
-    fun addWatchedFolder(treeUri: Uri) {
-        viewModelScope.launch {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
-            runCatching {
-                app.contentResolver.takePersistableUriPermission(treeUri, flags)
+    fun addWatchedFolder(treeUri: Uri, recursive: Boolean) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                app.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val doc = DocumentFile.fromTreeUri(app, treeUri)
+                if (doc == null || !doc.canRead()) {
+                    _statusBanner.value = "Folder unavailable. Please choose it again."
+                    return@launch
+                }
+                val label = doc.name ?: "Selected folder"
+                val id = app.database.watchedFolderDao().insertIgnore(WatchedFolderEntity(
+                    treeUriString = treeUri.toString(), displayName = label, includeSubfolders = recursive))
+                _statusBanner.value = if (id == -1L) "$label is already in watched folders." else "Watching $label."
+                if (id != -1L) scanFoldersNow(setOf(id))
+            } catch (_: Exception) {
+                _statusBanner.value = "Could not save folder access. Please select the folder again."
             }
-            val doc = DocumentFile.fromTreeUri(app, treeUri)
-            val label = doc?.name ?: treeUri.lastPathSegment ?: "Selected Folder"
-            app.database.watchedFolderDao().insertIgnore(
-                WatchedFolderEntity(
-                    treeUriString = treeUri.toString(),
-                    displayName = label,
-                    includeSubfolders = true,
-                    enabled = true
-                )
-            )
-            _statusBanner.value = "Watching folder \"$label\"."
         }
     }
 
@@ -455,30 +488,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Queue & Sync Controls ---
 
-    fun addManualFiles(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _isBusy.value = true
-            val added = app.folderScanner.enqueueManualUris(uris)
-            _isBusy.value = false
-            _statusBanner.value = if (added > 0) {
-                "Added $added file(s) to upload queue."
-            } else {
-                "Selected file(s) are already backed up or exceed 2 GB."
-            }
-            val s = app.settingsRepository.getSettings()
-            if (added > 0 && s.isFullyConfigured && app.wifiMonitor.refresh().matchesAnyTrustedSsid(s.allTrustedSsids)) {
-                SyncWorkScheduler.enqueueImmediateSync(app, bypassAutoToggle = true)
+    data class Review(val downloads: Boolean, val loading: Boolean = true, val busy: Boolean = false,
+        val items: List<com.telesync.wifi.scanner.FolderScanner.Pick> = emptyList(), val excluded: Int = 0) {
+        val unverified get() = items.count { it.unknownPath }
+    }
+    private val _review = MutableStateFlow<Review?>(null)
+    val review = _review.asStateFlow()
+    private var reviewJob: kotlinx.coroutines.Job? = null
+    private val maxBytes get() = TELEGRAM_STANDARD_LIMIT_BYTES * if (accountProfile.value?.isPremium == true) 2L else 1L
+
+    fun reviewFiles(uris: List<Uri>, downloads: Boolean = false) {
+        if (uris.isEmpty() || _review.value?.busy == true) return
+        reviewJob?.cancel()
+        _review.value = Review(downloads)
+        reviewJob = viewModelScope.launch {
+            try {
+                val items = app.folderScanner.preview(uris, downloads, maxBytes)
+                _review.value = Review(downloads, loading = false, items = items, excluded = uris.size - items.size)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _review.value = null
+                _statusBanner.value = "Could not read selection. Please try again."
             }
         }
     }
 
-    fun scanFoldersNow() {
+    fun cancelReview() {
+        if (_review.value?.busy == true) return
+        reviewJob?.cancel()
+        _review.value = null
+    }
+
+    fun acceptReview(uris: List<Uri>, onAdded: () -> Unit) {
+        val current = _review.value ?: return
+        if (current.busy || current.loading) return
+        _review.value = current.copy(busy = true)
+        viewModelScope.launch {
+            try {
+                val added = app.folderScanner.enqueueManualUris(uris, maxBytes)
+                val missed = uris.size - added
+                _statusBanner.value = "Added $added to queue." + if (missed > 0) " $missed skipped or unavailable." else ""
+                if (added > 0) {
+                    onAdded()
+                    val s = app.settingsRepository.getSettings()
+                    if (s.isFullyConfigured && app.wifiMonitor.refresh().matchesAnyTrustedSsid(s.allTrustedSsids))
+                        SyncWorkScheduler.enqueueImmediateSync(app, bypassAutoToggle = true)
+                }
+            } catch (_: Exception) {
+                _statusBanner.value = "Import interrupted. Check the queue before trying again."
+            } finally {
+                _review.value = null
+            }
+        }
+    }
+
+    fun scanFoldersNow(folderIds: Set<Long>? = null) {
         viewModelScope.launch {
             _isBusy.value = true
             val s = app.settingsRepository.getSettings()
             val minLastMod = if (s.onlyBackupNewFiles) s.backupSinceTimestamp else 0L
-            val count = app.folderScanner.scanAllWatchedFolders(minLastModified = minLastMod)
+            val count = app.folderScanner.scanAllWatchedFolders(minLastModified = minLastMod, folderIds = folderIds)
             _isBusy.value = false
             _statusBanner.value = if (count > 0) {
                 "Scan complete: $count new file(s) queued."
@@ -587,7 +657,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun skipSelectedItems(ids: Set<Long>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            val count = app.database.uploadItemDao().skipItems(ids.toList())
+            val count = ids.chunked(400).sumOf { app.database.uploadItemDao().skipItems(it) }
             _statusBanner.value = "Skipped $count selected file${if (count == 1) "" else "s"}."
         }
     }
@@ -595,7 +665,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun syncSelectedNow(ids: Set<Long>) {
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            app.database.uploadItemDao().prioritizeItems(ids.toList())
+            ids.chunked(400).forEach { app.database.uploadItemDao().prioritizeItems(it) }
             syncNow()
         }
     }

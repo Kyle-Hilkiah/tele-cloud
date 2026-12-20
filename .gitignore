@@ -1,14 +1,36 @@
+# IDE and local settings
 *.iml
-.gradle
 /local.properties
 /.idea
 .DS_Store
-build/
-app/build/
-.kotlin/
 /captures
+
+# Gradle, Kotlin and Android build outputs
+.gradle/
+build/
+.kotlin/
 .externalNativeBuild
 .cxx
+*.apk
+*.aab
+*.apks
+*.idsig
+/app/release/
+/releases/
+
+# Signing keys and credentials
 keystore/
 keystore.properties
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Local design drafts. Keep the logo linked from the README.
+/docs/hero-options/
+/docs/tele-cloud-logos/*
+!/docs/tele-cloud-logos/tele-cloud.png
 

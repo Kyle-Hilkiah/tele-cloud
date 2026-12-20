@@ -8,6 +8,23 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface UploadItemDao {
+    // Filter the whole database before applying the display window.
+    @Query("""
+        SELECT * FROM upload_items
+        WHERE status != 'SKIPPED' AND hiddenFromHistory = 0 AND (
+            (:term != '' AND (instr(lower(displayName), lower(:term)) > 0
+                OR instr(lower(folderName), lower(:term)) > 0))
+            OR (:term = '' AND (
+                (:tab = 0 AND status IN ('UPLOADING','QUEUED','PAUSED_WRONG_WIFI'))
+                OR (:tab = 1 AND status = 'COMPLETED')
+                OR (:tab = 2 AND status = 'FAILED')
+            ))
+        )
+        ORDER BY CASE status WHEN 'UPLOADING' THEN 0 WHEN 'COMPLETED' THEN 2 ELSE 1 END,
+            CASE WHEN status != 'COMPLETED' AND source = 'MANUAL' THEN 0 ELSE 1 END,
+            COALESCE(completedAt, lastModified) DESC, id DESC LIMIT :limit
+    """)
+    fun browse(tab: Int, term: String, limit: Int): Flow<List<UploadItemEntity>>
 
     // ---------- Observed lists (limited so 10k+ item queues stay fast) ----------
 
